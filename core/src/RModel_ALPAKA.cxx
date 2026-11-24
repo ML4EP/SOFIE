@@ -1028,9 +1028,7 @@ void RModel::GenerateGPU_ALPAKA(std::underlying_type_t<Options> options, int bat
       static_cast<std::underlying_type_t<Options>>(Options::kTextWeightFile);
    if ((options & explicitFileWeightPolicy) != 0)
       fUseWeightFile = true;
-   auto *plugin = ActiveModelPlugin();
-   if (plugin)
-      plugin->PrepareGeneration(*this, EGenerationTarget::ALPAKA);
+   ModelPluginsPrepareGeneration(*this, EGenerationTarget::ALPAKA);
    if ((options & explicitWeightPolicy) == 0)
       SelectDefaultWeightFile();
    if (fWeightFile == WeightFileType::Binary)
@@ -1054,12 +1052,10 @@ void RModel::GenerateGPU_ALPAKA(std::underlying_type_t<Options> options, int bat
       fGC += "\n#endif  // " + hgname + "\n";
       // Support code goes at global scope, ahead of the model namespace, and may depend on what
       // the model code calls, so it is inserted once that code exists.
-      if (plugin) {
-         const auto support = plugin->SupportCode(*this, fGC);
-         const auto modelNamespace = fGC.find("\nnamespace SOFIE_" + fName + "{\n");
-         if (!support.empty() && modelNamespace != std::string::npos)
-            fGC.insert(modelNamespace, support);
-      }
+      const auto support = ModelPluginsSupportCode(*this, fGC);
+      const auto modelNamespace = fGC.find("\nnamespace SOFIE_" + fName + "{\n");
+      if (!support.empty() && modelNamespace != std::string::npos)
+         fGC.insert(modelNamespace, support);
    }
 }
 

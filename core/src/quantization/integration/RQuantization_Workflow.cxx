@@ -17,17 +17,17 @@ namespace SOFIE {
 
 QuantWorkflowExtension &QuantWorkflowExtension::Of(RModel &model)
 {
-   if (auto *attached = dynamic_cast<QuantWorkflowExtension *>(model.GetExtension()))
+   if (auto *attached = dynamic_cast<QuantWorkflowExtension *>(model.GetExtension(QuantizationWorkflow::kName)))
       return *attached;
    auto owned = std::make_unique<QuantWorkflowExtension>();
    auto &extension = *owned;
-   model.SetExtension(std::move(owned));
+   model.SetExtension(QuantizationWorkflow::kName, std::move(owned));
    return extension;
 }
 
 const QuantWorkflowExtension *QuantWorkflowExtension::Find(const RModel &model)
 {
-   return dynamic_cast<const QuantWorkflowExtension *>(model.GetExtension());
+   return dynamic_cast<const QuantWorkflowExtension *>(model.GetExtension(QuantizationWorkflow::kName));
 }
 
 namespace {
@@ -176,7 +176,7 @@ std::string QuantizationWorkflow::SupportCode(const RModel &model, std::string_v
 void InstallQuantizationWorkflow()
 {
    // Idempotent: the static registrar and the parser both call this, and only the first installs.
-   if (dynamic_cast<QuantizationWorkflow *>(ActiveModelPlugin()) == nullptr)
+   if (FindModelPlugin(QuantizationWorkflow::kName) == nullptr)
       InstallModelPlugin(std::make_unique<QuantizationWorkflow>());
 }
 

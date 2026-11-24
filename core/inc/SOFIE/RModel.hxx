@@ -2,6 +2,8 @@
 #define SOFIE_RMODEL
 
 #include <functional>
+#include <map>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -39,7 +41,7 @@ private:
    std::unordered_map<std::string, InitializedTensor> fInitializedTensors;
    std::unordered_map<std::string, TensorInfo> fIntermediateTensorInfos;
    std::unordered_map<std::string, DynamicTensorInfo> fDynamicTensorInfos;
-   std::unique_ptr<RModelExtension> fExtension;    ///<!  pass-library state, opaque to this class (transient)
+   std::map<std::string, std::unique_ptr<RModelExtension>, std::less<>> fExtensions; ///<! plugin state by plugin name, opaque to this class (transient)
    std::size_t fAlpakaIntermediateDeviceBytes = 0; // transient live intermediate allocation total
    std::unordered_set<std::string> fAlpakaDeclaredIntermediateBuffers; // intermediates that received a deviceBuf_ declaration (transient)
    std::unordered_map<std::string, std::pair<std::vector<Dim>, bool>> fShapeTensors; // constant tensors describing a shape
@@ -133,10 +135,25 @@ public:
    ETensorType GetTensorType(std::string name) const;
    std::vector<Dim> GetDynamicTensorShape(const std::string & name) const ;
 
-   // The pass library's state, or null when nothing has attached any.
-   RModelExtension *GetExtension() { return fExtension.get(); }
-   const RModelExtension *GetExtension() const { return fExtension.get(); }
-   void SetExtension(std::unique_ptr<RModelExtension> extension) { fExtension = std::move(extension); }
+   // The state a plugin attached under `key` (its RModelPlugin::Name()), or null.
+   RModelExtension *GetExtension(std::string_view key)
+   {
+      auto it = fExtensions.find(key);
+      return it == fExtensions.end() ? nullptr : it->second.get();
+   }
+   const RModelExtension *GetExtension(std::string_view key) const
+   {
+      auto it = fExtensions.find(key);
+      return it == fExtensions.end() ? nullptr : it->second.get();
+   }
+   // Attaches `extension` under `key`, replacing any state there; nullptr removes it.
+   void SetExtension(std::string_view key, std::unique_ptr<RModelExtension> extension)
+   {
+      if (extension)
+         fExtensions[std::string(key)] = std::move(extension);
+      else if (auto it = fExtensions.find(key); it != fExtensions.end())
+         fExtensions.erase(it);
+   }
    std::size_t GetOperatorCount() const { return fOperators.size(); }
    bool IsOperatorLowered(std::size_t index) const
    {

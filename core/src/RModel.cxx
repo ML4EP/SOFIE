@@ -751,8 +751,7 @@ void RModel::Initialize(const std::map<std::string, size_t> & inputParams, bool 
       PrintDynamicTensors();
    }
 
-   if (auto *plugin = ActiveModelPlugin())
-      plugin->OnParsed(*this);
+   ModelPluginsOnParsed(*this);
 
    // Go through model and initialize each operator
    int i = 0;
@@ -790,8 +789,7 @@ void RModel::Initialize(const std::map<std::string, size_t> & inputParams, bool 
       i++;
    }
 
-   if (auto *plugin = ActiveModelPlugin())
-      plugin->OnInitialized(*this);
+   ModelPluginsOnInitialized(*this);
 
    // Checks whether tensors flagged as not writable are used by runtime operators.
    // Integer initializers are embedded in the generated code, except quantized storage
@@ -804,7 +802,7 @@ void RModel::Initialize(const std::map<std::string, size_t> & inputParams, bool 
             std::cout << "Initialized tensor " << it.first << " is flagged as not writable but is used by non constant operators, set it as writable \n";
          }
       }
-      const bool ownedByPlugin = ActiveModelPlugin() != nullptr && ActiveModelPlugin()->OwnsStorage(*this, it.first);
+      const bool ownedByPlugin = ModelPluginsOwnStorage(*this, it.first);
       if (it.second.type() != ETensorType::FLOAT && !ownedByPlugin) {
          it.second.SetConstant();
       }
@@ -1666,8 +1664,7 @@ void RModel::Generate(std::underlying_type_t<Options> options, int batchSize, lo
 
    // initialize the model including all operators and sub-graphs
    Initialize(batchSize, verbose);
-   if (auto *plugin = ActiveModelPlugin())
-      plugin->PrepareGeneration(*this, EGenerationTarget::CPU);
+   ModelPluginsPrepareGeneration(*this, EGenerationTarget::CPU);
    if ((options & explicitWeightPolicy) == 0)
       SelectDefaultWeightFile();
    if (fWeightFile == WeightFileType::Binary)

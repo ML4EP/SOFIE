@@ -25,6 +25,10 @@ public:
 
 class QuantizationWorkflow final : public RModelPlugin {
 public:
+   // Registry key of the plugin and of its QuantWorkflowExtension on each model.
+   static constexpr const char *kName = "quantization";
+
+   const char *Name() const override { return kName; }
    void OnParsed(RModel &model) override;
    void OnInitialized(RModel &model) override;
    void PrepareGeneration(RModel &model, EGenerationTarget target) override;

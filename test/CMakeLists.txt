@@ -19,11 +19,11 @@ option(ENABLE_ALPAKA_TESTS "Enable Alpaka-based SOFIE tests" OFF)
 ############################################################################
 # Package boundary
 ############################################################################
-# Linking against SOFIE_core alone fails as soon as base references a symbol the
-# quantization package defines, and running it exercises the no-pass-installed path.
-add_executable(SofieCoreStandsAlone CoreStandsAlone.cxx)
-target_link_libraries(SofieCoreStandsAlone PRIVATE SOFIE_core)
-add_test(NAME SofieCoreStandsAlone COMMAND SofieCoreStandsAlone)
+# Links SOFIE_core alone: the build fails as soon as core references a symbol a plugin library
+# (quantization) defines, and the tests run both generators with no plugin installed.
+add_executable(TestCoreStandalone TestCoreStandalone.cxx)
+target_link_libraries(TestCoreStandalone PRIVATE SOFIE_core GTest::gtest GTest::gtest_main)
+add_test(NAME TestCoreStandalone COMMAND TestCoreStandalone)
 
 set(ALPAKA_BACKEND "cuda"
     CACHE STRING "Alpaka backend to test (cuda, cpu, hip, sycl)")
@@ -186,9 +186,16 @@ if (ENABLE_ALPAKA_TESTS)
       alpaka/TestAlpakaSequenceOps.cxx
     )
 
+    set(QUANTIZATION_CUDA_TEST_SOURCES
+      alpaka/quantization/TestQuantizationLinear.cxx
+      alpaka/quantization/TestQuantizationBatchedMatMul.cxx
+      alpaka/quantization/TestQuantizationGraphRewrites.cxx
+      alpaka/quantization/TestQuantizationFP8.cxx
+    )
+
     set_source_files_properties(
       ${ALPAKA_CUDA_TEST_SOURCES}
-      TestQuantizationFromONNXForAlpakaCuda.cxx
+      ${QUANTIZATION_CUDA_TEST_SOURCES}
       PROPERTIES LANGUAGE CUDA
     )
 
@@ -203,7 +210,7 @@ if (ENABLE_ALPAKA_TESTS)
     if(SOFIE_WITH_QUANTIZATION)
       ROOTTEST_GENERATE_EXECUTABLE(
         TestQuantizationFromONNXForAlpakaCuda
-        TestQuantizationFromONNXForAlpakaCuda.cxx
+        ${QUANTIZATION_CUDA_TEST_SOURCES}
         LIBRARIES SOFIE_quantization GTest::gtest GTest::gtest_main
         FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka
         FIXTURES_SETUP sofie-quantization-models-onnx-alpaka-build
