@@ -74,14 +74,26 @@ and `QuantDecode` (codes → float):
 - FP16 follows ONNX exactly: every FLOAT16 result is rounded to fp16. The ONNX parser (with
   quantization enabled) records FLOAT16 tensors as float for the operator parsers and, before
   parsing, renames each FLOAT16 output `y` of a computing node to `y_sofie_fp32` and adds
-  `Cast(y_sofie_fp32 -> y, to=FLOAT16)`; nodes whose result is one of their fp16 inputs' values
-  (Reshape, Transpose, Gather, Relu, Max, Clip, ...) get none. Each such Cast becomes a snap pair
+  `Cast(y_sofie_fp32 -> y, to=FLOAT16)`; only the data movement that carries fp16 codes
+  (Reshape, Flatten, Squeeze, Unsqueeze, Transpose) gets none, unless its result is a graph output. Each such Cast becomes a snap pair
   that the producing kernel absorbs into its store, so a MatMul followed by an Add rounds twice,
   as ONNX Runtime does. FP16 accumulates in float. Q/DQ scales given as FLOAT16 are decoded.
 
 Both canonical operators generate Alpaka code, so any boundary no handler absorbs still runs
 on every Alpaka backend. Graph inputs and outputs keep the type the ONNX graph
-declares (float for QONNX models, int8 for Q/DQ graphs that start or end on codes).
+declares (float for QONNX models, int8 for Q/DQ graphs that start or end on codes, and the bit
+patterns of FLOAT16 / FLOAT8E4M3FN tensors as `uint16_t` / `uint8_t`). A low-precision graph
+input `x` becomes the session input `x_codes`, decoded for its readers; a low-precision graph
+output is the codes of its final Cast. A torch `model.half()` export therefore takes and returns
+fp16 bits.
+
+The codec runs as portable arithmetic on the host and every backend; CUDA device code uses the
+hardware conversions instead (fp16: `cvt.f32.f16`, `cvt.rn.f16.f32`; E4M3 on compute capability
+8.9 and newer: `cvt.rn.f16x2.e4m3x2`, `cvt.rn.satfinite.e4m3x2.f32`), which give the same values.
+On an RTX 5060 Ti they are about 60x (fp16) and 49x (E4M3) faster than the portable path, which
+leaves a conversion kernel memory-bound. Define `SOFIE_QUANT_CODEC_PORTABLE` to force the
+portable path. Softmax, BasicBinary and LayerNormalization decode E4M3 and fp16 operands at their
+load, so no separate decode kernel or float copy runs in front of them.
 
 ### Grid vs. form
 
@@ -235,11 +247,9 @@ E4M3FN.
 - Per-channel axis default: an absent ONNX `axis` is treated as "last dimension", not the ONNX
   default of 1.
 - Only FLOAT8E4M3FN and FLOAT16 have a codec among the low-precision floats; FLOAT8E5M2
-  boundaries and BFLOAT16 are rejected. FP8 / FP16 graph inputs are rejected (feed float and
-  `Cast`); a FLOAT16 graph output is delivered as float (its decoded fp16 values).
-- An exact `-0.0` encodes as fp16 / E4M3 `+0`.
-- Operators decode FP16 inputs through a separate decode kernel; only E4M3 is decoded at the
-  load inside Softmax / BasicBinary.
+  boundaries and BFLOAT16 are rejected. Low-precision graph inputs with a dynamic shape are
+  rejected.
+- The portable codec encodes an exact `-0.0` as `+0`; the CUDA hardware conversions keep the sign.
 - Per-channel boundaries left as kernels support up to 256 channels (kernel parameter size).
 - Quantization is supported by the Alpaka generator only (`RModel::GenerateGPU_ALPAKA`). The plain
   C++ generator (`RModel::Generate`) refuses a quantized model with an error instead of emitting

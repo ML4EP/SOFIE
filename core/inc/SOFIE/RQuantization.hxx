@@ -58,10 +58,11 @@ struct QuantizationGrid {
    }
 };
 
-// Returns true for a per-tensor E4M3 grid, the only float8 grid operators decode at their load.
-inline bool IsPerTensorE4M3(const QuantizationGrid &grid)
+// Returns true for a per-tensor float grid without a zero point (E4M3 or fp16), which operators
+// can decode at their load with FloatGridDecodeExpression.
+inline bool IsPerTensorLoadDecodableFloatGrid(const QuantizationGrid &grid)
 {
-   return grid.kind == EQuantizationGridKind::Float8E4M3 &&
+   return (grid.kind == EQuantizationGridKind::Float8E4M3 || grid.kind == EQuantizationGridKind::Float16) &&
           grid.granularity == EQuantizationGranularity::PerTensor && grid.zeroPoint == 0 && grid.scale > 0.0;
 }
 

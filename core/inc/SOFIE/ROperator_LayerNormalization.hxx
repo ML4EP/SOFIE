@@ -55,6 +55,17 @@ private:
    // Carrier grid: the store encodes and writes the boundary's code tensor.
    std::optional<QuantizationGrid> fFakeQuantGrid;
    std::optional<QuantizationGrid> fCarrierGrid;
+   // Grid of a carrier input decoded at the load (FuseDequantizedInput); X then holds its codes.
+   std::optional<QuantizationGrid> fInputGrid;
+
+   // Returns the expression that loads X[index] as T, decoding a carrier input on its grid.
+   std::string LoadX(const std::string &index) const
+   {
+      if (!fInputGrid)
+         return "X[" + index + "]";
+      return "static_cast<T>(" + FloatGridDecodeExpression("X[" + index + "]", *fInputGrid) + " * " +
+             ExactDoubleLiteral(fInputGrid->scale) + ")";
+   }
 
 public:
    ROperator_LayerNormalization() {}
@@ -182,6 +193,24 @@ public:
    bool CanFuseOutputOnGrid(EQuantizedOutputEmit mode) const override
    {
       return mode == EQuantizedOutputEmit::Snap || (!fFakeQuantGrid && !fCarrierGrid);
+   }
+
+   // Returns whether X can be read as codes on `grid`, decoded at the load, removing the
+   // dequantize kernel and its float copy. Accepts per-tensor E4M3 and fp16.
+   bool CanFuseDequantizedInput(const QuantizationGrid &grid) const override
+   {
+      return IsPerTensorLoadDecodableFloatGrid(grid);
+   }
+
+   bool FuseDequantizedInput(const std::string &from, const std::string &carrier,
+                             const QuantizationGrid &grid) override
+   {
+      if (!CanFuseDequantizedInput(grid) || fNX != from || fInputGrid)
+         return false;
+      fNX = carrier;
+      fInputGrid = grid;
+      fInputTensorNames[0] = carrier;
+      return true;
    }
 
    // Adopts the boundary's output tensor; dead-code elimination removes the previous output.
@@ -383,10 +412,11 @@ public:
       std::string op;
       op  = "\n//------ LAYERNORM_KERNEL_ALPAKA\n";
       op += SP + "struct " + kname + " {\n";
-      op += SP + SP + "template<typename TAcc, typename T, typename TOut>\n";
+      op += SP + SP + std::string(fInputGrid ? "template<typename TAcc, typename TIn, typename T, typename TOut>\n"
+                                             : "template<typename TAcc, typename T, typename TOut>\n");
       op += SP + SP + "ALPAKA_FN_ACC void operator()(\n";
       op += SP + SP + SP + "TAcc const& acc,\n";
-      op += SP + SP + SP + "T const* __restrict__ X,\n";
+      op += SP + SP + SP + std::string(fInputGrid ? "TIn" : "T") + " const* __restrict__ X,\n";
       op += SP + SP + SP + "T const* __restrict__ scale,\n";
       if (!fNB.empty())
          op += SP + SP + SP + "T const* __restrict__ bias,\n";
@@ -472,7 +502,7 @@ public:
          op += SP + SP + SP + "}\n\n";
 
          op += SP + SP + SP + "std::size_t const norm_idx = row_base + norm_offset;\n";
-         op += SP + SP + SP + "T const val = in_range ? X[norm_idx] : static_cast<T>(0);\n\n";
+         op += SP + SP + SP + "T const val = in_range ? " + LoadX("norm_idx") + " : static_cast<T>(0);\n\n";
 
          // --- Pass 1: parallel mean ---
          op += SP + SP + SP + "// Pass 1: compute mean via shared-memory tree reduction\n";
@@ -628,7 +658,7 @@ public:
          for (size_t j = fAxis; j < fSize; ++j)
             op += " + n_" + std::to_string(j) + " * " + strides[j].GetVal() + "u";
          op += ";\n";
-         op += SP + SP + SP + SP + SP + "mean += X[norm_idx];\n";
+         op += SP + SP + SP + SP + SP + "mean += " + LoadX("norm_idx") + ";\n";
          for (size_t j = fAxis; j < fSize; ++j) op += SP + SP + SP + SP + "}\n";
          op += SP + SP + SP + SP + "mean /= static_cast<T>(" + fNormalizedLength + ");\n\n";
 
@@ -641,7 +671,7 @@ public:
          for (size_t j = fAxis; j < fSize; ++j)
             op += " + n_" + std::to_string(j) + " * " + strides[j].GetVal() + "u";
          op += ";\n";
-         op += SP + SP + SP + SP + SP + "T tmp = X[norm_idx] - mean;\n";
+         op += SP + SP + SP + SP + SP + "T tmp = " + LoadX("norm_idx") + " - mean;\n";
          op += SP + SP + SP + SP + SP + "sum += tmp * tmp;\n";
          for (size_t j = fAxis; j < fSize; ++j) op += SP + SP + SP + SP + "}\n";
          op += SP + SP + SP + SP + "T const invStdDev = static_cast<T>(1) / "
@@ -668,7 +698,7 @@ public:
                op += " + n_" + std::to_string(j) + " * " + scaleStrides[j].GetVal() + "u";
          }
          op += ";\n";
-         op += SP + SP + SP + SP + SP + "T val = scale[s_idx] * invStdDev * (X[norm_idx] - mean);\n";
+         op += SP + SP + SP + SP + SP + "T val = scale[s_idx] * invStdDev * (" + LoadX("norm_idx") + " - mean);\n";
          if (!fNB.empty()) {
             op += SP + SP + SP + SP + SP + "std::size_t const b_idx = bias_base";
             for (size_t j = fAxis; j < fSize; ++j) {

@@ -4,6 +4,7 @@
 #include "SOFIE/ROperator_Cast.hxx"
 #include "SOFIE/quantization/graph/RQuantization_Graph.hxx"
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 
@@ -58,10 +59,8 @@ std::vector<std::unique_ptr<ROperator>> NativeLowPrecisionFrontend::Prepare(RMod
    std::vector<std::unique_ptr<ROperator>> decodes;
    for (const auto &name : read) {
       // Only graph inputs and initializers have a type before Initialize.
-      if (access.IsGraphInput(name) && IsNativeLowPrecision(model.GetTensorType(name)))
-         throw std::runtime_error("SOFIE native " + ConvertTypeToString(model.GetTensorType(name)) +
-                                  " graph input " + name + " is not supported; feed float and Cast in the graph");
-      if (!model.IsInitializedTensor(name) || !IsNativeLowPrecision(model.GetTensorType(name)))
+      const bool input = access.IsGraphInput(name);
+      if (!(input || model.IsInitializedTensor(name)) || !IsNativeLowPrecision(model.GetTensorType(name)))
          continue;
       const auto type = model.GetTensorType(name);
       if (readByBoundary.count(name) != 0)
@@ -69,7 +68,16 @@ std::vector<std::unique_ptr<ROperator>> NativeLowPrecisionFrontend::Prepare(RMod
                                   " is read both as quantization codes and as a native value");
       auto params = NativeLowPrecisionParameters(type, name);
       const std::string codes = name + "_codes";
-      access.RenameInitializer(name, codes);
+      // A low-precision graph input keeps its declared type: the session takes its codes (uint16
+      // fp16 / uint8 float8 bit patterns) under the renamed input, decoded for the readers.
+      if (input) {
+         if (model.IsDimInputTensor(name))
+            throw std::runtime_error("SOFIE native " + ConvertTypeToString(type) + " graph input " + name +
+                                     " has a dynamic shape, which low-precision inputs do not support yet");
+         access.RenameGraphInput(name, codes);
+      } else {
+         access.RenameInitializer(name, codes);
+      }
       decodes.push_back(std::make_unique<ROperator_QuantDecode>(codes, name, std::move(params)));
       decodes.back()->fName = std::string("native_") + NativeName(type) + "_decode_" + name;
    }
@@ -77,7 +85,7 @@ std::vector<std::unique_ptr<ROperator>> NativeLowPrecisionFrontend::Prepare(RMod
 }
 
 std::optional<std::vector<std::unique_ptr<ROperator>>> NativeLowPrecisionFrontend::Translate(const ROperator &op,
-                                                                                             RModel &) const
+                                                                                             RModel &model) const
 {
    const auto *cast = dynamic_cast<const ROperator_Cast *>(&op);
    if (cast == nullptr)
@@ -92,6 +100,11 @@ std::optional<std::vector<std::unique_ptr<ROperator>>> NativeLowPrecisionFronten
       auto params = NativeLowPrecisionParameters(cast->GetTargetType(), out);
       replacement.push_back(std::make_unique<ROperator_QuantEncode>(in, out + "_codes", params));
       replacement.push_back(std::make_unique<ROperator_QuantDecode>(out + "_codes", out, std::move(params)));
+      // A low-precision graph output keeps its declared type: the session returns the codes.
+      QuantModelAccess access(model);
+      const auto &outputs = access.GraphOutputs();
+      if (std::find(outputs.begin(), outputs.end(), out) != outputs.end())
+         access.ReplaceGraphOutput(out, out + "_codes");
       return replacement;
    }
    // A Cast to float stays an ordinary float cast: every float8 / fp16 value is already decoded.

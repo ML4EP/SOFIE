@@ -22,6 +22,8 @@
 #include "FP8_QDQ_Gemm_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_QDQ_GemmRelu_FromONNX_GPU_ALPAKA.hxx"
 
+#include "SOFIE/quantization/spec/RQuantization_Codec.hxx"
+
 namespace {
 
 float XValue(std::size_t i)
@@ -320,4 +322,69 @@ TEST_F(QuantizationAlpakaTest, FP8QdqChainedMatMulMatchesExactReference)
    auto x_d = ToDevice(x);
    SOFIE_FP8_QDQ_ChainedMatMul::Session<Gpu> model("FP8_QDQ_ChainedMatMul_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, y.size(), x_d), y, "two FP8 MatMuls through an E4M3 carrier");
+}
+
+namespace {
+// Runs the codec's E4M3 functions on the device, where CUDA (compute capability >= 8.9) uses the
+// hardware conversions.
+struct E4M3CodecKernel {
+   template <typename TAcc>
+   ALPAKA_FN_ACC void operator()(TAcc const &acc, float const *in, std::uint8_t *encoded, float *decoded,
+                                 std::size_t n) const
+   {
+      auto const i = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];
+      if (i < n)
+         encoded[i] = SOFIE::QuantCodec::EncodeE4M3Scaled(static_cast<double>(in[i]), 1.0);
+      if (i < 256)
+         decoded[i] = SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(i));
+   }
+};
+} // namespace
+
+// The device conversions agree with the portable host codec: every E4M3 byte decodes to the same
+// value, and every E4M3 value, every midpoint between neighbours, the floats either side of it
+// and the saturation range encode to the same byte.
+TEST_F(QuantizationAlpakaTest, E4M3DeviceCodecMatchesHostCodec)
+{
+   using SOFIE::QuantCodec::DecodeE4M3;
+   std::vector<float> in;
+   for (unsigned bits = 0; bits < 0x7Eu; ++bits)   // finite non-negative magnitudes, 0 .. 448
+      for (float sign : {1.0f, -1.0f}) {
+         const float value = sign * DecodeE4M3(static_cast<std::uint8_t>(bits));
+         const float next = sign * DecodeE4M3(static_cast<std::uint8_t>(bits + 1));
+         const float midpoint = (value + next) / 2.0f;
+         if (value != 0.0f)
+            in.push_back(value);
+         in.push_back(midpoint);
+         in.push_back(std::nextafter(midpoint, 0.0f));
+         in.push_back(std::nextafter(midpoint, 2.0f * midpoint));
+      }
+   for (float big : {448.0f, 455.9f, 464.0f, 470.0f, 1e6f, std::numeric_limits<float>::infinity()}) {
+      in.push_back(big);
+      in.push_back(-big);
+   }
+
+   auto in_d = ToDevice(in);
+   auto encoded_d = alpaka::allocBuf<std::uint8_t, Idx>(device, Ext1D::all(in.size()));
+   auto decoded_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{256}));
+   using TestAcc = alpaka::TagToAcc<Gpu, alpaka::DimInt<1>, Idx>;
+   alpaka::exec<TestAcc>(queue, sofie_workdiv(alpaka::Vec<alpaka::DimInt<1>, Idx>::all(std::max<Idx>(in.size(), 256))),
+                         E4M3CodecKernel{}, alpaka::getPtrNative(in_d), alpaka::getPtrNative(encoded_d),
+                         alpaka::getPtrNative(decoded_d), in.size());
+
+   const auto decoded = ReadBack<float>(decoded_d, 256);
+   std::size_t decodeMismatches = 0;
+   for (unsigned bits = 0; bits < 256; ++bits) {
+      const float host = DecodeE4M3(static_cast<std::uint8_t>(bits));
+      const bool same = std::isnan(host) ? std::isnan(decoded[bits]) : decoded[bits] == host;
+      if (!same && ++decodeMismatches <= 5)
+         ADD_FAILURE() << "decode 0x" << std::hex << bits << ": device " << decoded[bits] << ", host " << host;
+   }
+   EXPECT_EQ(decodeMismatches, 0u);
+
+   const auto encoded = ReadBack<std::uint8_t>(encoded_d, in.size());
+   std::vector<std::uint8_t> host(in.size());
+   for (std::size_t i = 0; i < in.size(); ++i)
+      host[i] = SOFIE::QuantCodec::EncodeE4M3Scaled(static_cast<double>(in[i]), 1.0);
+   ExpectExact(encoded, host, "device E4M3 encode vs host codec");
 }

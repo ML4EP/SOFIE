@@ -1770,6 +1770,22 @@ def emit_fp16_normalizations():
            [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])], [])
 
 
+def emit_fp16_half_mlp():
+    # The shape of a torch `model.half()` export: FLOAT16 graph input, weights and outputs, no
+    # Cast. x[8,16] -> MatMul w1[16,32] -> Add b1 -> Relu -> MatMul w2[32,8] -> Add b2 = y, and
+    # p = Softmax(y); both outputs FLOAT16. w2 and b2 carry fine fractions (exact in fp16, sums exact
+    # in float) so that rounding the second MatMul before its Add changes 9 of the 64 outputs.
+    emit21("FP16_HalfMLP",
+           [node("MatMul", ["x", "w1"], ["mm1"]), node("Add", ["mm1", "b1"], ["h"]), node("Relu", ["h"], ["a"]),
+            node("MatMul", ["a", "w2"], ["mm2"]), node("Add", ["mm2", "b2"], ["y"]),
+            node("Softmax", ["y"], ["p"], axis=-1)],
+           [vi("x", F16, [8, 16])], [vi("y", F16, [8, 8]), vi("p", F16, [8, 8])],
+           [fp16_values("w1", [_fp16_w(i) for i in range(16 * 32)], [16, 32]),
+            fp16_values("b1", [_fp16_b(i) for i in range(32)], [32]),
+            fp16_values("w2", [_fp16_w(i) + ((i * 3) % 7 - 3) * 2.0 ** -8 for i in range(32 * 8)], [32, 8]),
+            fp16_values("b2", [_fp16_b(i) + ((i * 5) % 7 - 3) * 2.0 ** -5 for i in range(8)], [8])])
+
+
 def emit_fp16_family():
     emit_fp16_cast_roundtrip()
     emit_fp16_matmul_add()
@@ -1782,6 +1798,7 @@ def emit_fp16_family():
     emit_fp16_gather()
     emit_fp16_movement_carrier()
     emit_fp16_normalizations()
+    emit_fp16_half_mlp()
 
 
 def main():

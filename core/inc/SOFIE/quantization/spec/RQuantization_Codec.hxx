@@ -93,24 +93,36 @@ SOFIE_QUANT_CODEC_FN double DecodeInteger(double code, double scale, double zero
 
 #ifndef SOFIE_QUANT_CODEC_DecodeE4M3
 #define SOFIE_QUANT_CODEC_DecodeE4M3
-// Decodes an OCP E4M3 (e4m3fn) byte: 1 sign, 4 exponent (bias 7) and 3 mantissa bits, no
-// infinities, S.1111.111 is NaN. The largest finite magnitude is 448.
-SOFIE_QUANT_CODEC_FN double DecodeE4M3(std::uint8_t bits)
+// Decodes an OCP E4M3 (e4m3fn) byte exactly (every E4M3 value is a float): 1 sign, 4 exponent
+// (bias 7) and 3 mantissa bits, no infinities, S.1111.111 is NaN. The largest finite magnitude is
+// 448. CUDA devices from compute capability 8.9 use the hardware conversion (cvt.rn.f16x2.e4m3x2,
+// exact); define SOFIE_QUANT_CODEC_PORTABLE to force the portable arithmetic everywhere.
+SOFIE_QUANT_CODEC_FN float DecodeE4M3(std::uint8_t bits)
 {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890 && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   unsigned halves;
+   const unsigned short pair = bits;   // the low byte is the first element
+   asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(halves) : "h"(pair));
+   const unsigned short half = static_cast<unsigned short>(halves & 0xFFFFu);
+   float result;
+   asm("cvt.f32.f16 %0, %1;" : "=f"(result) : "h"(half));
+   return result;
+#else
    const double sign = (bits & 0x80u) ? -1.0 : 1.0;
    const unsigned exponent = (bits >> 3) & 0x0Fu;
    const unsigned mantissa = bits & 0x07u;
    if (exponent == 0x0Fu && mantissa == 0x07u)
-      return static_cast<double>(NAN);
+      return static_cast<float>(NAN);
    // Subnormal: mantissa/8 * 2^-6.
    if (exponent == 0)
-      return sign * static_cast<double>(mantissa) * (1.0 / 512.0);
+      return static_cast<float>(sign * static_cast<double>(mantissa) * (1.0 / 512.0));
    double power = 1.0;
    for (int e = 7; e < static_cast<int>(exponent); ++e)
       power *= 2.0;
    for (int e = static_cast<int>(exponent); e < 7; ++e)
       power *= 0.5;
-   return sign * (1.0 + static_cast<double>(mantissa) / 8.0) * power;
+   return static_cast<float>(sign * (1.0 + static_cast<double>(mantissa) / 8.0) * power);
+#endif
 }
 #endif // SOFIE_QUANT_CODEC_DecodeE4M3
 
@@ -158,31 +170,49 @@ SOFIE_QUANT_CODEC_FN std::uint8_t EncodeE4M3(double value)
 #define SOFIE_QUANT_CODEC_EncodeE4M3Scaled
 // Encodes onto a scaled E4M3 grid: divides in double, rounds to float (the value a float tensor
 // holds), then applies the saturating encode. Every float8 encode in generated code, boundary or
-// fused, uses this function.
+// fused, uses this function. CUDA devices from compute capability 8.9 use the hardware conversion
+// (cvt.rn.satfinite.e4m3x2.f32: nearest even, saturating to +-448, NaN to NaN), which agrees with
+// EncodeE4M3 except that it keeps the sign of -0.0.
 SOFIE_QUANT_CODEC_FN std::uint8_t EncodeE4M3Scaled(double value, double scale)
 {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890 && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   const float rounded = static_cast<float>(value / scale);
+   unsigned short pair;   // the first source operand goes to the high byte
+   asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(pair) : "f"(0.0f), "f"(rounded));
+   return static_cast<std::uint8_t>(pair & 0xFFu);
+#else
    return EncodeE4M3(static_cast<double>(static_cast<float>(value / scale)));
+#endif
 }
 #endif // SOFIE_QUANT_CODEC_EncodeE4M3Scaled
 
 #ifndef SOFIE_QUANT_CODEC_DecodeFp16
 #define SOFIE_QUANT_CODEC_DecodeFp16
-// Decodes IEEE binary16 bits exactly: subnormals are mantissa * 2^-24, exponent 31 is inf / NaN.
-SOFIE_QUANT_CODEC_FN double DecodeFp16(std::uint16_t bits)
+// Decodes IEEE binary16 bits exactly (every fp16 value is a float): subnormals are
+// mantissa * 2^-24, exponent 31 is inf / NaN. CUDA device code uses the hardware conversion
+// (cvt.f32.f16), which gives the same values; define SOFIE_QUANT_CODEC_PORTABLE to force the
+// portable arithmetic everywhere.
+SOFIE_QUANT_CODEC_FN float DecodeFp16(std::uint16_t bits)
 {
+#if defined(__CUDA_ARCH__) && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   float result;
+   asm("cvt.f32.f16 %0, %1;" : "=f"(result) : "h"(bits));
+   return result;
+#else
    const double sign = (bits & 0x8000u) ? -1.0 : 1.0;
    const unsigned exponent = (bits >> 10) & 0x1Fu;
    const unsigned mantissa = bits & 0x3FFu;
    if (exponent == 0x1Fu)
-      return mantissa != 0 ? static_cast<double>(NAN) : sign * static_cast<double>(INFINITY);
+      return mantissa != 0 ? static_cast<float>(NAN) : static_cast<float>(sign) * static_cast<float>(INFINITY);
    if (exponent == 0)
-      return sign * static_cast<double>(mantissa) * (1.0 / 16777216.0);
+      return static_cast<float>(sign * static_cast<double>(mantissa) * (1.0 / 16777216.0));
    double power = 1.0;
    for (int e = 15; e < static_cast<int>(exponent); ++e)
       power *= 2.0;
    for (int e = static_cast<int>(exponent); e < 15; ++e)
       power *= 0.5;
-   return sign * (1.0 + static_cast<double>(mantissa) / 1024.0) * power;
+   return static_cast<float>(sign * (1.0 + static_cast<double>(mantissa) / 1024.0) * power);
+#endif
 }
 #endif // SOFIE_QUANT_CODEC_DecodeFp16
 
@@ -228,10 +258,19 @@ SOFIE_QUANT_CODEC_FN std::uint16_t EncodeFp16(double value)
 #ifndef SOFIE_QUANT_CODEC_EncodeFp16Scaled
 #define SOFIE_QUANT_CODEC_EncodeFp16Scaled
 // Encodes onto a scaled fp16 grid: divides in double, rounds to float (the value a float tensor
-// holds, as an fp32-accumulating fp16 kernel produces), then rounds to fp16.
+// holds, as an fp32-accumulating fp16 kernel produces), then rounds to fp16. CUDA device code
+// uses the hardware conversion (cvt.rn.f16.f32: nearest even, overflow to infinity), which agrees
+// with EncodeFp16 except that it keeps the sign of -0.0 and NaN payloads.
 SOFIE_QUANT_CODEC_FN std::uint16_t EncodeFp16Scaled(double value, double scale)
 {
+#if defined(__CUDA_ARCH__) && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   const float rounded = static_cast<float>(value / scale);
+   std::uint16_t bits;
+   asm("cvt.rn.f16.f32 %0, %1;" : "=h"(bits) : "f"(rounded));
+   return bits;
+#else
    return EncodeFp16(static_cast<double>(static_cast<float>(value / scale)));
+#endif
 }
 #endif // SOFIE_QUANT_CODEC_EncodeFp16Scaled
 

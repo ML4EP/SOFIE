@@ -507,13 +507,12 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
       "Shape", "Size", "ArgMax", "ArgMin", "Equal", "Less", "Greater", "LessOrEqual", "GreaterOrEqual", "Not",
       "And", "Or", "Xor", "IsNaN", "IsInf", "QuantizeLinear", "DynamicQuantizeLinear", "NonZero",
       "NonMaxSuppression"};
-   // Operators whose result is exactly one of their fp16 inputs' values (or an fp16 attribute),
-   // so it is already on the fp16 grid and rounding it again changes nothing.
-   static const std::unordered_set<std::string> kExactOnFloat16{
-      "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Flatten", "Identity", "Slice", "Gather",
-      "GatherElements", "GatherND", "Concat", "Split", "Expand", "Tile", "Pad", "MaxPool", "ReduceMax",
-      "ReduceMin", "Relu", "Max", "Min", "Abs", "Neg", "Sign", "Where", "DepthToSpace", "SpaceToDepth",
-      "Clip", "Ceil", "Floor", "Round"};
+   // Data movement the quantization workflow carries fp16 codes through unchanged, so their
+   // results keep the input's fp16 grid. Every other FLOAT16 result gets a Cast, including exact
+   // ones such as Relu or Max: rounding them again changes nothing, and the Cast gives their
+   // readers fp16 codes (an fp16 GEMM after a Relu, for example).
+   static const std::unordered_set<std::string> kMovesFp16Codes{"Reshape", "Transpose", "Squeeze", "Unsqueeze",
+                                                                "Flatten"};
    auto isFloatOutput = [](const std::string &op, int output) {
       // TopK indices, MaxPool indices and the Dropout mask are integer / bool outputs.
       return output == 0 || (op != "TopK" && op != "MaxPool" && op != "Dropout");
@@ -531,6 +530,12 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
             return false;
       return true;
    };
+
+   // A FLOAT16 graph output always ends in a Cast, even behind an exact operator: the quantization
+   // workflow delivers that Cast's fp16 codes as the output, keeping its declared type.
+   std::unordered_set<std::string> graphOutputs;
+   for (const auto &output : graph.output())
+      graphOutputs.insert(output.name());
 
    std::vector<std::pair<int, int>> toRound;
    std::vector<bool> visited(graph.node_size(), false);
@@ -567,7 +572,7 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
             fp16.insert(output);
             // An output already renamed by a previous rewrite has its Cast behind it.
             const bool rounded = output.size() > 11 && output.compare(output.size() - 11, 11, "_sofie_fp32") == 0;
-            if (!rounded && kExactOnFloat16.count(op) == 0)
+            if (!rounded && (kMovesFp16Codes.count(op) == 0 || graphOutputs.count(output) != 0))
                toRound.emplace_back(n, o);
          }
       }

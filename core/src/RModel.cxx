@@ -1,5 +1,6 @@
 #include <limits>
 #include <algorithm>
+#include <regex>
 #include <cctype>
 #include <memory>
 #include <string>
@@ -2197,6 +2198,22 @@ void RModel::HeadInitializedTensors(std::string name, int n_print) {
 }
 
 void RModel::OutputGenerated(std::string filename, bool append) {
+
+    // The Session's default weight file is the model name, fixed at generation; the weights are
+    // written next to the header (X.hxx -> X.dat / X.bin / X.root). Point the default at that
+    // file, so a Session constructed without a file name finds the weights it was generated with.
+    if (fUseWeightFile && !filename.empty() && filename.find(".hxx") != std::string::npos) {
+        std::string weights = filename;
+        const size_t pos = weights.find(".hxx");
+        if (fWeightFile == WeightFileType::Text)
+            weights.replace(pos, 4, ".dat");
+        else if (fWeightFile == WeightFileType::RootBinary)
+            weights.replace(pos, 4, ".root");
+        else if (fWeightFile == WeightFileType::Binary)
+            weights.replace(pos, 4, ".bin");
+        static const std::regex defaultWeightFile(R"re((std::string filename ?= ?")[^"]*\.(dat|bin|root)")re");
+        fGC = std::regex_replace(fGC, defaultWeightFile, "$1" + weights + "\"");
+    }
 
     RModel_Base::OutputGenerated(filename, append);
 

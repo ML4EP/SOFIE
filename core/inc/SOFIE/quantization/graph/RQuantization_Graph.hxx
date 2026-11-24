@@ -53,6 +53,11 @@ public:
    // Renames an initializer; valid in the Normalize phase only.
    void RenameInitializer(const std::string &from, const std::string &to);
    bool IsGraphInput(const std::string &tensor) const;
+   // Renames a graph input, keeping its position, type and shape; readers keep the old name, so
+   // the caller produces it (a decode of the renamed input).
+   void RenameGraphInput(const std::string &from, const std::string &to);
+   // Makes the graph deliver `to` in place of the output `from`, at the same position.
+   void ReplaceGraphOutput(const std::string &from, const std::string &to);
    // Erases an initializer with no remaining readers (e.g. a decoded copy of baked codes).
    void EraseInitializer(const std::string &tensor);
 

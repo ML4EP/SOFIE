@@ -748,12 +748,19 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
                fGC += SP + SP + SP + "const TIn v0 = data[idx];\n";
                for (size_t k = 0; k < grp.opIndices.size(); ++k) {
                   const ROperator &step = *fOperators[grp.opIndices[k]];
+                  const std::string v = "v" + std::to_string(k + 1);
+                  const std::string expr = step.GetElementwiseExpr("v" + std::to_string(k));
                   // A boundary's expression carries its exact type (codes or float).
-                  const std::string stepType = step.IsQuantizationBoundary()
-                     ? "auto"
-                     : ConvertTypeToString(GetTensorType(std::string(step.GetOpOutputTensors()[0])));
-                  fGC += SP + SP + SP + "const " + stepType + " v" + std::to_string(k + 1) + " = " +
-                         step.GetElementwiseExpr("v" + std::to_string(k)) + ";\n";
+                  if (step.IsQuantizationBoundary()) {
+                     fGC += SP + SP + SP + "const auto " + v + " = " + expr + ";\n";
+                     continue;
+                  }
+                  // Other expressions name the element type T (e.g. Relu's T(0)), which this kernel
+                  // has no template parameter for: each step gets its own T, its output type.
+                  const std::string stepType =
+                     ConvertTypeToString(GetTensorType(std::string(step.GetOpOutputTensors()[0])));
+                  fGC += SP + SP + SP + stepType + " " + v + ";\n";
+                  fGC += SP + SP + SP + "{ using T = " + stepType + "; " + v + " = " + expr + "; }\n";
                }
                fGC += SP + SP + SP + "out[idx] = static_cast<TOut>(v" + std::to_string(grp.opIndices.size()) + ");\n";
             }

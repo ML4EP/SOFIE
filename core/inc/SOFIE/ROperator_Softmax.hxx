@@ -57,10 +57,10 @@ private:
       // bit-identical. T is the decoded type, not the carrier type.
       if (ReadsCarrierInput()) {
          const std::string scale = ExactDoubleLiteral(fInputGrid->scale);
+         const QuantizationGrid grid = *fInputGrid;
          return {"typename TIn", "TIn const* __restrict__ X", "float",
-                 [scale](const std::string &at) {
-                    return "static_cast<T>(SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(X[" + at +
-                           "])) * " + scale + ")";
+                 [scale, grid](const std::string &at) {
+                    return "static_cast<T>(" + FloatGridDecodeExpression("X[" + at + "]", grid) + " * " + scale + ")";
                  }};
       }
       return {"typename T", "T const* __restrict__ X", "",
@@ -117,11 +117,11 @@ public:
 
 
    // Returns whether the carrier input can decode at the load, removing the DequantizeLinear
-   // kernel and its float round trip. Gated as CanFuseClip. Accepts per-tensor E4M3 only: an
-   // affine grid adds a zero point, and E5M2 has its own decode.
+   // kernel and its float round trip. Gated as CanFuseClip. Accepts per-tensor E4M3 and fp16: an
+   // affine grid adds a zero point, and E5M2 has no codec.
    bool CanFuseDequantizedInput(const QuantizationGrid &grid) const override
    {
-      return SoftmaxUsesRegisterResidentRows() && IsPerTensorE4M3(grid);
+      return SoftmaxUsesRegisterResidentRows() && IsPerTensorLoadDecodableFloatGrid(grid);
    }
 
    bool FuseDequantizedInput(const std::string &from, const std::string &carrier,

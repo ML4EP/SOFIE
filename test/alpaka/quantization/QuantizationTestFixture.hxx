@@ -147,6 +147,35 @@ inline float Fp16Result(double value)
    return static_cast<float>(RoundToFp16(static_cast<float>(value)));
 }
 
+// IEEE binary16 bits of `value`, which must already be an fp16 value (RoundToFp16).
+inline std::uint16_t Fp16Bits(double value)
+{
+   if (value != value)
+      return 0x7E00u;
+   const std::uint16_t sign = std::signbit(value) ? 0x8000u : 0x0000u;
+   const double magnitude = std::fabs(value);
+   if (std::isinf(magnitude))
+      return static_cast<std::uint16_t>(sign | 0x7C00u);
+   if (magnitude < 0x1p-14)
+      return static_cast<std::uint16_t>(sign | static_cast<unsigned>(magnitude * 0x1p24));
+   const int exponent = static_cast<int>(std::floor(std::log2(magnitude)));
+   const auto mantissa = static_cast<unsigned>(std::ldexp(magnitude, 10 - exponent)) - 1024u;
+   return static_cast<std::uint16_t>(sign | (static_cast<unsigned>(exponent + 15) << 10) | mantissa);
+}
+
+// The value of IEEE binary16 bits.
+inline double Fp16Value(std::uint16_t bits)
+{
+   const double sign = (bits & 0x8000u) ? -1.0 : 1.0;
+   const int exponent = (bits >> 10) & 0x1F;
+   const int mantissa = bits & 0x3FF;
+   if (exponent == 0x1F)
+      return mantissa != 0 ? std::numeric_limits<double>::quiet_NaN() : sign * std::numeric_limits<double>::infinity();
+   if (exponent == 0)
+      return sign * std::ldexp(mantissa, -24);
+   return sign * std::ldexp(1024 + mantissa, exponent - 25);
+}
+
 // One unit in the last place of fp16 at `value` (the spacing of the fp16 grid around it).
 inline double Fp16Ulp(double value)
 {

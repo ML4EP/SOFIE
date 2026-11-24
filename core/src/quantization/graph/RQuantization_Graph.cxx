@@ -42,6 +42,35 @@ bool QuantModelAccess::HasSubGraphs() const
    return !fModel.fSubGraphs.empty();
 }
 
+void QuantModelAccess::RenameGraphInput(const std::string &from, const std::string &to)
+{
+   auto &names = fModel.fInputTensorNames;
+   auto position = std::find(names.begin(), names.end(), from);
+   if (position == names.end())
+      throw std::runtime_error("SOFIE quantization: no graph input " + from + " to rename");
+   if (fModel.CheckIfTensorAlreadyExist(to))
+      throw std::runtime_error("SOFIE quantization: tensor " + to + " already exists");
+   if (auto it = fModel.fReadyInputTensorInfos.find(from); it != fModel.fReadyInputTensorInfos.end()) {
+      auto info = it->second;
+      fModel.fReadyInputTensorInfos.erase(it);
+      fModel.fReadyInputTensorInfos.emplace(to, std::move(info));
+   } else if (auto dim = fModel.fInputTensorInfos.find(from); dim != fModel.fInputTensorInfos.end()) {
+      auto info = dim->second;
+      fModel.fInputTensorInfos.erase(dim);
+      fModel.fInputTensorInfos.emplace(to, std::move(info));
+   }
+   *position = to;
+}
+
+void QuantModelAccess::ReplaceGraphOutput(const std::string &from, const std::string &to)
+{
+   auto &names = fModel.fOutputTensorNames;
+   auto position = std::find(names.begin(), names.end(), from);
+   if (position == names.end())
+      throw std::runtime_error("SOFIE quantization: no graph output " + from + " to replace");
+   *position = to;
+}
+
 bool QuantModelAccess::IsGraphInput(const std::string &tensor) const
 {
    const auto &inputs = fModel.fInputTensorNames;

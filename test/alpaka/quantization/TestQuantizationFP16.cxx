@@ -19,6 +19,9 @@
 #include "FP16_MovementCarrier_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_LayerNorm_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_Softmax_FromONNX_GPU_ALPAKA.hxx"
+#include "FP16_HalfMLP_FromONNX_GPU_ALPAKA.hxx"
+
+#include "SOFIE/quantization/spec/RQuantization_Codec.hxx"
 
 namespace {
 
@@ -101,23 +104,24 @@ TEST_F(QuantizationAlpakaTest, FP16MatMulAddRoundsEachResult)
    ExpectExact(Infer<float>(model, expected.size(), x_d), expected, "fp16 MatMul + Add");
 }
 
-// Gemm with transB and an fp16 bias: one FLOAT16 result, which is also the graph output.
+// Gemm with transB and an fp16 bias: one FLOAT16 result, which is also the graph output and so
+// is returned as its fp16 bits (the declared type).
 TEST_F(QuantizationAlpakaTest, FP16GemmBiasMatchesExactReference)
 {
    constexpr std::size_t M = 8, K = 16, N = 24;
    const auto x = Input(M * K, 0.3f);
    const auto x16 = ToFp16(x);
-   std::vector<float> expected(M * N);
+   std::vector<std::uint16_t> expected(M * N);
    for (std::size_t m = 0; m < M; ++m)
       for (std::size_t n = 0; n < N; ++n) {
          double acc = B(n);
          for (std::size_t k = 0; k < K; ++k)
             acc += static_cast<double>(x16[m * K + k]) * W(n * K + k);
-         expected[m * N + n] = Fp16Result(acc);
+         expected[m * N + n] = Fp16Bits(Fp16Result(acc));
       }
    auto x_d = ToDevice(x);
    SOFIE_FP16_Gemm_Bias::Session<Gpu> model("FP16_Gemm_Bias_FromONNX_GPU_ALPAKA.dat");
-   ExpectExact(Infer<float>(model, expected.size(), x_d), expected, "fp16 Gemm + bias");
+   ExpectExact(Infer<std::uint16_t>(model, expected.size(), x_d), expected, "fp16 Gemm + bias (fp16 output)");
 }
 
 // q @ q^T on two runtime fp16 operands. Operands are multiples of 3/8 (exact in fp16); the sums
@@ -257,4 +261,132 @@ TEST_F(QuantizationAlpakaTest, FP16NormalizationsWithinOneUlp)
    ExpectWithinFp16Ulps(Infer<float>(ln, x.size(), x_d), layerNorm, 1.0, "fp16 LayerNormalization");
    SOFIE_FP16_Softmax::Session<Gpu> sm("FP16_Softmax_FromONNX_GPU_ALPAKA.dat");
    ExpectWithinFp16Ulps(Infer<float>(sm, x.size(), x_d), softmax, 1.0, "fp16 Softmax");
+}
+
+namespace {
+// The HalfMLP's second layer: fine fractions, exact in fp16 (emit_fp16_half_mlp).
+double W2(std::size_t i)
+{
+   return W(i) + (static_cast<double>((i * 3) % 7) - 3.0) * 0x1p-8;
+}
+double B2(std::size_t n)
+{
+   return B(n) + (static_cast<double>((n * 5) % 7) - 3.0) * 0x1p-5;
+}
+} // namespace
+
+// The shape of a torch `model.half()` export: FLOAT16 graph input, weights and outputs. The session
+// takes and returns fp16 bits; both MatMuls run as fp16 GEMMs and Softmax reads fp16 codes.
+TEST_F(QuantizationAlpakaTest, FP16HalfModelTakesAndReturnsFp16)
+{
+   constexpr std::size_t M = 8, K = 16, H = 32, N = 8;
+   // Multiples of 1/4: exact in fp16, and every float accumulation below stays exact.
+   std::vector<double> x(M * K);
+   std::vector<std::uint16_t> xBits(x.size());
+   for (std::size_t i = 0; i < x.size(); ++i) {
+      x[i] = (static_cast<double>((i * 5 + 1) % 23) - 11.0) * 0.25;
+      xBits[i] = Fp16Bits(x[i]);
+   }
+   std::vector<double> hidden(M * H);
+   for (std::size_t m = 0; m < M; ++m)
+      for (std::size_t h = 0; h < H; ++h) {
+         double acc = 0.0;
+         for (std::size_t k = 0; k < K; ++k)
+            acc += x[m * K + k] * W(k * H + h);
+         // MatMul, Add and Relu each give a FLOAT16 result.
+         hidden[m * H + h] = std::max(Fp16Result(static_cast<double>(Fp16Result(acc)) + B(h)), 0.0f);
+      }
+   std::vector<double> y(M * N);
+   std::vector<std::uint16_t> yBits(M * N);
+   for (std::size_t m = 0; m < M; ++m)
+      for (std::size_t n = 0; n < N; ++n) {
+         double acc = 0.0;
+         for (std::size_t h = 0; h < H; ++h)
+            acc += hidden[m * H + h] * W2(h * N + n);
+         // Rounding the MatMul before the Add matters for 9 of these 64 outputs.
+         y[m * N + n] = Fp16Result(static_cast<double>(Fp16Result(acc)) + B2(n));
+         yBits[m * N + n] = Fp16Bits(y[m * N + n]);
+      }
+   std::vector<float> p(M * N);
+   for (std::size_t m = 0; m < M; ++m) {
+      double rowMax = -1e300, sum = 0.0;
+      for (std::size_t n = 0; n < N; ++n)
+         rowMax = std::max(rowMax, y[m * N + n]);
+      for (std::size_t n = 0; n < N; ++n)
+         sum += std::exp(y[m * N + n] - rowMax);
+      for (std::size_t n = 0; n < N; ++n)
+         p[m * N + n] = static_cast<float>(RoundToFp16(std::exp(y[m * N + n] - rowMax) / sum));
+   }
+
+   auto x_d = ToDevice(xBits);
+   SOFIE_FP16_HalfMLP::Session<Gpu> model("FP16_HalfMLP_FromONNX_GPU_ALPAKA.dat");
+   auto outputs = model.infer(x_d);
+   ExpectExact(ReadBack<std::uint16_t>(outputs[0], M * N), yBits, "fp16 MLP output y (fp16 bits)");
+   const auto pBits = ReadBack<std::uint16_t>(outputs[1], M * N);
+   std::vector<float> pValues(pBits.size());
+   for (std::size_t i = 0; i < pBits.size(); ++i)
+      pValues[i] = static_cast<float>(Fp16Value(pBits[i]));
+   ExpectWithinFp16Ulps(pValues, p, 1.0, "fp16 Softmax output p");
+}
+
+namespace {
+// Runs the codec's fp16 functions on the device, where CUDA uses the hardware conversions.
+struct Fp16CodecKernel {
+   template <typename TAcc>
+   ALPAKA_FN_ACC void operator()(TAcc const &acc, float const *in, std::uint16_t *encoded, float *decoded,
+                                 std::size_t n) const
+   {
+      auto const i = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];
+      if (i < n)
+         encoded[i] = SOFIE::QuantCodec::EncodeFp16Scaled(static_cast<double>(in[i]), 1.0);
+      if (i < 65536)
+         decoded[i] = SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(i));
+   }
+};
+} // namespace
+
+// The device conversions (cvt on CUDA) agree with the portable host codec: every fp16 bit
+// pattern decodes to the same value, and every fp16 value, every midpoint between neighbours
+// and the floats either side of it encode to the same bits (NaN payloads aside).
+TEST_F(QuantizationAlpakaTest, FP16DeviceCodecMatchesHostCodec)
+{
+   std::vector<float> in;
+   for (std::uint32_t bits = 0; bits < 0x7C00u; ++bits)
+      for (double sign : {1.0, -1.0}) {
+         const double value = sign * SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(bits));
+         const double next = sign * SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(bits + 1));
+         const auto midpoint = static_cast<float>(std::isinf(next) ? sign * 65520.0 : (value + next) / 2.0);
+         if (value != 0.0)
+            in.push_back(static_cast<float>(value));
+         in.push_back(midpoint);
+         in.push_back(std::nextafter(midpoint, 0.0f));
+         in.push_back(std::nextafter(midpoint, 2.0f * midpoint));
+      }
+   in.push_back(std::numeric_limits<float>::infinity());
+   in.push_back(-1e30f);
+
+   auto in_d = ToDevice(in);
+   auto encoded_d = alpaka::allocBuf<std::uint16_t, Idx>(device, Ext1D::all(in.size()));
+   auto decoded_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{65536}));
+   using TestAcc = alpaka::TagToAcc<Gpu, alpaka::DimInt<1>, Idx>;
+   const Idx threads = std::max<Idx>(in.size(), 65536);
+   alpaka::exec<TestAcc>(queue, sofie_workdiv(alpaka::Vec<alpaka::DimInt<1>, Idx>::all(threads)), Fp16CodecKernel{},
+                         alpaka::getPtrNative(in_d), alpaka::getPtrNative(encoded_d), alpaka::getPtrNative(decoded_d),
+                         in.size());
+
+   const auto decoded = ReadBack<float>(decoded_d, 65536);
+   std::size_t decodeMismatches = 0;
+   for (std::uint32_t bits = 0; bits < 65536; ++bits) {
+      const float host = SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(bits));
+      const bool same = std::isnan(host) ? std::isnan(decoded[bits]) : decoded[bits] == host;
+      if (!same && ++decodeMismatches <= 5)
+         ADD_FAILURE() << "decode 0x" << std::hex << bits << ": device " << decoded[bits] << ", host " << host;
+   }
+   EXPECT_EQ(decodeMismatches, 0u);
+
+   const auto encoded = ReadBack<std::uint16_t>(encoded_d, in.size());
+   std::vector<std::uint16_t> host(in.size());
+   for (std::size_t i = 0; i < in.size(); ++i)
+      host[i] = SOFIE::QuantCodec::EncodeFp16Scaled(static_cast<double>(in[i]), 1.0);
+   ExpectExact(encoded, host, "device fp16 encode vs host codec");
 }

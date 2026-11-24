@@ -126,10 +126,10 @@ public:
 
    // Returns whether a carrier operand can decode at the load with the pair's scale, using
    // the dequantize kernel's arithmetic without its memory round trip. Accepts per-tensor E4M3
-   // only: an affine grid adds a zero point, and E5M2 has its own decode.
+   // and fp16: an affine grid adds a zero point, and E5M2 has no codec.
    bool CanFuseDequantizedInput(const QuantizationGrid &grid) const override
    {
-      return !fIsOutputConstant && IsPerTensorE4M3(grid);
+      return !fIsOutputConstant && IsPerTensorLoadDecodableFloatGrid(grid);
    }
 
    bool FuseDequantizedInput(const std::string &from, const std::string &carrier,
@@ -589,8 +589,8 @@ public:
                                     const std::optional<QuantizationGrid> &grid) {
          if (!grid)
             return load;
-         decodes += "T const " + std::string(name) + "_decoded = static_cast<T>(SOFIE::QuantCodec::DecodeE4M3("
-                    "static_cast<std::uint8_t>(" + load + ")) * " + ExactDoubleLiteral(grid->scale) + ");\n";
+         decodes += "T const " + std::string(name) + "_decoded = static_cast<T>(" +
+                    FloatGridDecodeExpression(load, *grid) + " * " + ExactDoubleLiteral(grid->scale) + ");\n";
          return std::string(name) + "_decoded";
       };
       const auto value =
