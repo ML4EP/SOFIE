@@ -26,6 +26,7 @@ namespace SOFIE {
 enum class EQuantGemmFamily : std::uint8_t {
    Int8,   // int8 x int8 -> int32 (blas.int8Matmul*)
    E4M3,   // e4m3 x e4m3 -> float (blas.matmulFp8Fp32*)
+   Fp16,   // fp16 x fp16 -> float (blas.matmulFp16Fp32; batched as a loop of calls)
 };
 
 struct QuantGemmTraits {

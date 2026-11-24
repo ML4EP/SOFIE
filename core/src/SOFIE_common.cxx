@@ -105,6 +105,9 @@ std::string ConvertTypeToString(ETensorType type){
       case ETensorType::BOOL : {
          return "uint8_t";
       }
+      case ETensorType::FLOAT16 : {
+         return "uint16_t";   // IEEE half bit patterns
+      }
       case ETensorType::FLOAT8E4M3FN : {
          return "uint8_t";
       }

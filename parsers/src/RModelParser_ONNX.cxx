@@ -463,7 +463,116 @@ std::vector<std::string> RModelParser_ONNX::GetRegisteredOperators()
 
 void RModelParser_ONNX::RegisterTensorType(const std::string &name, ETensorType type)
 {
+#ifdef SOFIE_WITH_QUANTIZATION
+   // FLOAT16 values are parsed as float operators; the quantization workflow represents them as
+   // fp16 codes (native frontend). Without the workflow the type stays FLOAT16 and the float
+   // parsers reject it.
+   if (type == ETensorType::FLOAT16) {
+      fFloat16Tensors.insert(UTILITY::Clean_name(name));
+      type = ETensorType::FLOAT;
+   }
+#endif
    fTensorTypeMap[UTILITY::Clean_name(name)] = type;
+}
+
+bool RModelParser_ONNX::IsFloat16Tensor(const std::string &name) const
+{
+   return fFloat16Tensors.count(UTILITY::Clean_name(name)) != 0;
+}
+
+std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const onnx::GraphProto &graph) const
+{
+   constexpr int kFloat16 = static_cast<int>(ETensorType::FLOAT16);
+   std::unordered_set<std::string> fp16;
+   for (const auto &input : graph.input())
+      if (input.type().tensor_type().elem_type() == kFloat16)
+         fp16.insert(input.name());
+   for (const auto &initializer : graph.initializer())
+      if (initializer.data_type() == kFloat16)
+         fp16.insert(initializer.name());
+   auto isFp16 = [&](const std::string &name) {
+      return !name.empty() && (fp16.count(name) != 0 || IsFloat16Tensor(name));
+   };
+   if (fp16.empty() && fFloat16Tensors.empty()) {
+      bool castsToFp16 = false;
+      for (const auto &node : graph.node())
+         for (const auto &attribute : node.attribute())
+            castsToFp16 |= node.op_type() == "Cast" && attribute.name() == "to" && attribute.i() == kFloat16;
+      if (!castsToFp16)
+         return {};
+   }
+
+   // Operators whose outputs are not of the input element type T.
+   static const std::unordered_set<std::string> kNonFloatOutputs{
+      "Shape", "Size", "ArgMax", "ArgMin", "Equal", "Less", "Greater", "LessOrEqual", "GreaterOrEqual", "Not",
+      "And", "Or", "Xor", "IsNaN", "IsInf", "QuantizeLinear", "DynamicQuantizeLinear", "NonZero",
+      "NonMaxSuppression"};
+   // Operators whose result is exactly one of their fp16 inputs' values (or an fp16 attribute),
+   // so it is already on the fp16 grid and rounding it again changes nothing.
+   static const std::unordered_set<std::string> kExactOnFloat16{
+      "Reshape", "Transpose", "Squeeze", "Unsqueeze", "Flatten", "Identity", "Slice", "Gather",
+      "GatherElements", "GatherND", "Concat", "Split", "Expand", "Tile", "Pad", "MaxPool", "ReduceMax",
+      "ReduceMin", "Relu", "Max", "Min", "Abs", "Neg", "Sign", "Where", "DepthToSpace", "SpaceToDepth",
+      "Clip", "Ceil", "Floor", "Round"};
+   auto isFloatOutput = [](const std::string &op, int output) {
+      // TopK indices, MaxPool indices and the Dropout mask are integer / bool outputs.
+      return output == 0 || (op != "TopK" && op != "MaxPool" && op != "Dropout");
+   };
+
+   // A node is classified once every input it reads from this graph's nodes is classified; ONNX
+   // requires topological order, but the repeated sweep does not rely on it.
+   std::unordered_set<std::string> produced, classified;
+   for (const auto &node : graph.node())
+      for (const auto &output : node.output())
+         produced.insert(output);
+   auto ready = [&](const onnx::NodeProto &node) {
+      for (const auto &input : node.input())
+         if (!input.empty() && produced.count(input) != 0 && classified.count(input) == 0)
+            return false;
+      return true;
+   };
+
+   std::vector<std::pair<int, int>> toRound;
+   std::vector<bool> visited(graph.node_size(), false);
+   for (bool progressed = true; progressed;) {
+      progressed = false;
+      for (int n = 0; n < graph.node_size(); ++n) {
+         const auto &node = graph.node(n);
+         if (visited[n] || !ready(node))
+            continue;
+         visited[n] = progressed = true;
+         for (const auto &output : node.output())
+            classified.insert(output);
+         const std::string &op = node.op_type();
+         if (op == "Cast") {
+            for (const auto &attribute : node.attribute())
+               if (attribute.name() == "to" && attribute.i() == kFloat16)
+                  fp16.insert(node.output(0));
+            continue;
+         }
+         if (op == "CastLike") {
+            if (node.input_size() > 1 && isFp16(node.input(1)))
+               fp16.insert(node.output(0));
+            continue;
+         }
+         bool readsFp16 = false;
+         for (const auto &input : node.input())
+            readsFp16 |= isFp16(input);
+         if (!readsFp16 || kNonFloatOutputs.count(op) != 0)
+            continue;
+         for (int o = 0; o < node.output_size(); ++o) {
+            const std::string &output = node.output(o);
+            if (output.empty() || !isFloatOutput(op, o))
+               continue;
+            fp16.insert(output);
+            // An output already renamed by a previous rewrite has its Cast behind it.
+            const bool rounded = output.size() > 11 && output.compare(output.size() - 11, 11, "_sofie_fp32") == 0;
+            if (!rounded && kExactOnFloat16.count(op) == 0)
+               toRound.emplace_back(n, o);
+         }
+      }
+   }
+   return toRound;
 }
 
 bool RModelParser_ONNX::IsRegisteredTensorType(const std::string &name)
@@ -564,6 +673,7 @@ RModel RModelParser_ONNX::Parse(std::string filename, bool verbose)
 
    fTensorTypeMap.clear();
    fOpsetVersionMap.clear();
+   fFloat16Tensors.clear();
 
    auto model = LoadModel(filename);
    if (!model)
@@ -682,6 +792,35 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
 
    if (graphName.empty())
       graphName = graph.name();
+
+#ifdef SOFIE_WITH_QUANTIZATION
+   // ONNX computes FLOAT16 operators in (at least) float and rounds every FLOAT16 result to fp16.
+   // Make that rounding explicit as Casts, which the quantization workflow lowers into the
+   // producing kernels' stores; the parser then sees a graph without implicit fp16 results.
+   if (const auto toRound = Float16OutputsToRound(graph); !toRound.empty()) {
+      onnx::GraphProto rounded = graph;
+      for (const auto &[n, o] : toRound) {
+         auto *producer = rounded.mutable_node(n);
+         const std::string output = producer->output(o);
+         const std::string unrounded = output + "_sofie_fp32";
+         const std::string producerName = producer->name().empty() ? output : producer->name();
+         producer->set_output(o, unrounded);
+         auto *cast = rounded.add_node();
+         cast->set_op_type("Cast");
+         cast->set_name(producerName + "_sofie_fp16_round");
+         cast->add_input(unrounded);
+         cast->add_output(output);
+         auto *to = cast->add_attribute();
+         to->set_name("to");
+         to->set_type(onnx::AttributeProto::INT);
+         to->set_i(static_cast<int>(ETensorType::FLOAT16));
+      }
+      if (verbose)
+         std::cout << "Rounding " << toRound.size() << " FLOAT16 results through explicit Casts\n";
+      ParseONNXGraph(rmodel, rounded, graphName);
+      return;
+   }
+#endif
 
    if (verbose)
       std::cout << "\nParsing Graph - " << graphName << std::endl;
@@ -819,6 +958,14 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
          std::shared_ptr<void> data = GetInitializedTensorData<uint8_t>(tensorproto, fLength);
          if (verbose) std::cout << "add FP8 initialized tensor " << input_name << " shape " << ConvertShapeToString(shape) << std::endl;
          rmodel.AddInitializedTensor(input_name, tensor_type, shape, data);
+         allInitializedTensors[input_name] = i;
+         break;
+      }
+      case ETensorType::FLOAT16: {
+         // IEEE half bit patterns; the quantization workflow's native frontend decodes them.
+         std::shared_ptr<void> data = GetInitializedTensorData<uint16_t>(tensorproto, fLength);
+         if (verbose) std::cout << "add FLOAT16 initialized tensor " << input_name << " shape " << ConvertShapeToString(shape) << std::endl;
+         rmodel.AddInitializedTensor(input_name, ETensorType::FLOAT16, shape, data);
          allInitializedTensors[input_name] = i;
          break;
       }

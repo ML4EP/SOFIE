@@ -11,25 +11,33 @@ namespace SOFIE {
 
 namespace {
 
-bool IsFloat8(ETensorType type)
+bool IsNativeLowPrecision(ETensorType type)
 {
-   return type == ETensorType::FLOAT8E4M3FN || type == ETensorType::FLOAT8E4M3FNUZ ||
-          type == ETensorType::FLOAT8E5M2 || type == ETensorType::FLOAT8E5M2FNUZ ||
-          type == ETensorType::FLOAT8E8M0;
+   return IsFP8TensorType(type) || type == ETensorType::FLOAT16;
 }
 
-// Returns the parameters of a native float8 tensor, which holds values directly: the format's
-// own grid with scale 1.
-QuantBoundaryParameters NativeFloat8Parameters(ETensorType type, const std::string &tensor)
+// Returns the parameters of a native low-precision tensor, which holds values directly: the
+// format's own grid with scale 1.
+QuantBoundaryParameters NativeLowPrecisionParameters(ETensorType type, const std::string &tensor)
 {
+   QuantBoundaryParameters params;
+   params.scaleValue = 1.0;
+   if (type == ETensorType::FLOAT16) {
+      params.encoding = EQuantEncoding::FP16;
+      params.origin = "native FP16 tensor " + tensor;
+      return params;
+   }
    if (type != ETensorType::FLOAT8E4M3FN)
       throw std::runtime_error("SOFIE native low-precision tensor " + tensor + " is " + ConvertTypeToString(type) +
-                               "; only FLOAT8E4M3FN has a codec");
-   QuantBoundaryParameters params;
+                               "; only FLOAT8E4M3FN and FLOAT16 have a codec");
    params.encoding = EQuantEncoding::FP8E4M3;
-   params.scaleValue = 1.0;
    params.origin = "native FP8 tensor " + tensor;
    return params;
+}
+
+const char *NativeName(ETensorType type)
+{
+   return type == ETensorType::FLOAT16 ? "fp16" : "fp8";
 }
 
 } // namespace
@@ -37,7 +45,7 @@ QuantBoundaryParameters NativeFloat8Parameters(ETensorType type, const std::stri
 std::vector<std::unique_ptr<ROperator>> NativeLowPrecisionFrontend::Prepare(RModel &model,
                                                                             QuantModelAccess &access) const
 {
-   // Moves every float8 initializer an operator reads behind a decode under its own name,
+   // Moves every float8 / fp16 initializer an operator reads behind a decode under its own name,
    // except those a Q/DQ or QONNX boundary reads: those are the boundary's codes (or zero
    // point), which its own frontend decodes on the boundary's grid.
    std::set<std::string> read, readByBoundary;
@@ -49,19 +57,21 @@ std::vector<std::unique_ptr<ROperator>> NativeLowPrecisionFrontend::Prepare(RMod
 
    std::vector<std::unique_ptr<ROperator>> decodes;
    for (const auto &name : read) {
-      if (access.IsGraphInput(name) && IsFloat8(model.GetTensorType(name)))
-         throw std::runtime_error("SOFIE native FP8 graph input " + name +
-                                  " is not supported; feed float and Cast to FLOAT8E4M3FN in the graph");
-      if (!model.IsInitializedTensor(name) || !IsFloat8(model.GetTensorType(name)))
+      // Only graph inputs and initializers have a type before Initialize.
+      if (access.IsGraphInput(name) && IsNativeLowPrecision(model.GetTensorType(name)))
+         throw std::runtime_error("SOFIE native " + ConvertTypeToString(model.GetTensorType(name)) +
+                                  " graph input " + name + " is not supported; feed float and Cast in the graph");
+      if (!model.IsInitializedTensor(name) || !IsNativeLowPrecision(model.GetTensorType(name)))
          continue;
+      const auto type = model.GetTensorType(name);
       if (readByBoundary.count(name) != 0)
-         throw std::runtime_error("SOFIE float8 initializer " + name +
+         throw std::runtime_error("SOFIE low-precision initializer " + name +
                                   " is read both as quantization codes and as a native value");
-      auto params = NativeFloat8Parameters(model.GetTensorType(name), name);
+      auto params = NativeLowPrecisionParameters(type, name);
       const std::string codes = name + "_codes";
       access.RenameInitializer(name, codes);
       decodes.push_back(std::make_unique<ROperator_QuantDecode>(codes, name, std::move(params)));
-      decodes.back()->fName = "native_fp8_decode_" + name;
+      decodes.back()->fName = std::string("native_") + NativeName(type) + "_decode_" + name;
    }
    return decodes;
 }
@@ -75,14 +85,16 @@ std::optional<std::vector<std::unique_ptr<ROperator>>> NativeLowPrecisionFronten
    std::vector<std::unique_ptr<ROperator>> replacement;
    const auto &in = cast->GetInputTensor();
    const auto &out = cast->GetOutputTensor();
-   if (IsFloat8(cast->GetTargetType())) {
-      // float -> float8: encodes onto the format, then decodes for every reader.
-      auto params = NativeFloat8Parameters(cast->GetTargetType(), out);
+   if (IsNativeLowPrecision(cast->GetTargetType())) {
+      // float -> float8 / fp16: encodes onto the format, then decodes for every reader. The
+      // parser makes every implicit fp16 result an explicit Cast, so this is also where fp16
+      // computations round (ONNX-exact).
+      auto params = NativeLowPrecisionParameters(cast->GetTargetType(), out);
       replacement.push_back(std::make_unique<ROperator_QuantEncode>(in, out + "_codes", params));
       replacement.push_back(std::make_unique<ROperator_QuantDecode>(out + "_codes", out, std::move(params)));
       return replacement;
    }
-   // A Cast to float stays an ordinary float cast: every float8 value is already decoded to float.
+   // A Cast to float stays an ordinary float cast: every float8 / fp16 value is already decoded.
    return std::nullopt;
 }
 

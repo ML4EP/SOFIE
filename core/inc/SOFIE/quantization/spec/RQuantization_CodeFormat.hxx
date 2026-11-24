@@ -24,7 +24,7 @@
 namespace SOFIE {
 
 // Returns true when SOFIE can bake codes of `type` into an initializer or the weight file and
-// read them in generated kernels: int8 / uint8 codes and E4M3 bytes.
+// read them in generated kernels: int8 / uint8 codes, E4M3 bytes and fp16 bit patterns.
 bool IsBakeableCodeType(ETensorType type);
 
 // Returns true when the encoding has a codec and its storage type is bakeable, so generated
@@ -62,7 +62,7 @@ std::string_view QuantCodecHeaderText();
 double QuantEncodeValue(const QuantSpec &spec, double value, std::size_t channel);
 double QuantDecodeCode(const QuantSpec &spec, double code, std::size_t channel);
 
-// Packs whole-number codes (or E4M3 bytes) into a host buffer of `type`. Throws when `type` is
+// Packs whole-number codes (or E4M3 bytes, fp16 bit patterns) into a host buffer of `type`. Throws when `type` is
 // not bakeable.
 std::shared_ptr<void> PackCodes(ETensorType type, const std::vector<double> &codes);
 // Reads `count` codes of `type` from `data` as whole numbers (or E4M3 bytes). Inverse of PackCodes.

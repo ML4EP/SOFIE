@@ -20,7 +20,9 @@ namespace SOFIE {
 // since the format fixes their code set. Integer covers every bit width and signedness: those
 // are QuantSpec fields, and the code format decides which widths
 // SOFIE can store.
-enum class EQuantEncoding { Undefined = 0, Integer = 1, FP8E4M3 = 2, FP8E5M2 = 3 };
+// FP16 is IEEE binary16 with a scale (1 for native FLOAT16 tensors) and no zero point; ONNX
+// Q/DQ cannot produce it, so only the native frontend creates it.
+enum class EQuantEncoding { Undefined = 0, Integer = 1, FP8E4M3 = 2, FP8E5M2 = 3, FP16 = 4 };
 
 enum class EQuantRounding { NearestEven = 0, Floor = 1, Truncate = 2 };
 
@@ -41,7 +43,8 @@ struct QuantSpec {
    bool IsDefined() const { return encoding != EQuantEncoding::Undefined && !scales.empty(); }
    bool IsFloatingPoint() const
    {
-      return encoding == EQuantEncoding::FP8E4M3 || encoding == EQuantEncoding::FP8E5M2;
+      return encoding == EQuantEncoding::FP8E4M3 || encoding == EQuantEncoding::FP8E5M2 ||
+             encoding == EQuantEncoding::FP16;
    }
    bool IsPerTensor() const { return scales.size() <= 1 && zeroPoints.size() <= 1; }
    std::size_t ChannelCount() const { return std::max(scales.size(), zeroPoints.size()); }
@@ -61,6 +64,8 @@ struct QuantSpec {
 QuantSpec MakeIntegerQuantSpec(unsigned bitWidth, bool isSigned, bool narrow, std::vector<double> scales,
                                std::vector<std::int64_t> zeroPoints, int axis, EQuantRounding rounding);
 QuantSpec MakeFloat8QuantSpec(EQuantEncoding encoding, double scale);
+// fp16 grid on `scale`; codes span the finite range [-65504, 65504].
+QuantSpec MakeFloat16QuantSpec(double scale);
 
 // Returns true when a value encoded on `a` decodes unchanged on `b`: same encoding, parameters,
 // code range and rounding. Source tensor names are ignored, so equal parameters from different
@@ -78,7 +83,7 @@ QuantizationGrid ToQuantizationGrid(const QuantSpec &spec);
 enum class EQuantForm : std::uint8_t {
    Float = 1,         // Plain float with no grid guarantee.
    Snapped = 2,       // Float that lies on the spec's grid (a fake quant).
-   Codes = 4,         // The spec's codes (int8 / uint8 / float8 bytes).
+   Codes = 4,         // The spec's codes (int8 / uint8 / float8 bytes, fp16 bit patterns).
 };
 
 const char *ToString(EQuantForm form);

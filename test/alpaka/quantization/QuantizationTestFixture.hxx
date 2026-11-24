@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -42,6 +43,32 @@ inline int EncodeInt8(double real, double scale, int lo = -128, int hi = 127)
 inline float FakeQuantInt8(double real, double scale, int lo = -128, int hi = 127)
 {
    return static_cast<float>(EncodeInt8(real, scale, lo, hi) * scale);
+}
+
+// ONNX QuantizeLinear with a zero point: saturate(round(real / scale) + zeroPoint) to [lo, hi].
+inline int EncodeAffine(double real, double scale, int zeroPoint, int lo = -128, int hi = 127)
+{
+   return static_cast<int>(Clamp(std::nearbyint(real / scale) + zeroPoint, lo, hi));
+}
+
+// The generator's int8_codes(name, shape, seed): ((i * seed + 1) % 15) - 7.
+inline int GeneratorInt8Code(std::size_t i, std::size_t seed = 3)
+{
+   return static_cast<int>((i * seed + 1) % 15) - 7;
+}
+
+// Rounds `value` onto the E4M3 (FLOAT8E4M3FN) grid, nearest even, saturating at +-448 as ONNX
+// Cast and QuantizeLinear do by default. Written from the format, independently of the library's
+// codec: 3 mantissa bits, normals from 2^-6, subnormal step 2^-9.
+inline double RoundToE4M3(double value)
+{
+   if (value == 0.0)
+      return value;
+   const double magnitude = std::fabs(value);
+   const int exponent = std::max(static_cast<int>(std::floor(std::log2(magnitude))), -6);
+   const double quantum = std::ldexp(1.0, exponent - 3);
+   const double rounded = std::min(std::nearbyint(magnitude / quantum) * quantum, 448.0);
+   return value < 0.0 ? -rounded : rounded;
 }
 
 // Shape and flags of the deterministic dense layers (QuantizedModelGenerator.py, linear fixtures).
@@ -95,6 +122,37 @@ inline std::vector<std::int8_t> MakeQuantizedLinearTestExpected(const QuantizedL
       }
    }
    return output;
+}
+
+// Rounds `value` to IEEE binary16, nearest even, with magnitudes from 65520 overflowing to
+// infinity (ONNX Cast to FLOAT16). Written from the format, independently of the library's codec:
+// 10 mantissa bits, normals from 2^-14, subnormal step 2^-24.
+inline double RoundToFp16(double value)
+{
+   if (value != value || value == 0.0)
+      return value;
+   const double magnitude = std::fabs(value);
+   double rounded = std::numeric_limits<double>::infinity();
+   if (magnitude < 65520.0) {
+      const int exponent = std::max(static_cast<int>(std::floor(std::log2(magnitude))), -14);
+      const double quantum = std::ldexp(1.0, exponent - 10);
+      rounded = std::nearbyint(magnitude / quantum) * quantum;
+   }
+   return value < 0.0 ? -rounded : rounded;
+}
+
+// What an fp16 kernel stores for a result it accumulated in float: float, then fp16.
+inline float Fp16Result(double value)
+{
+   return static_cast<float>(RoundToFp16(static_cast<float>(value)));
+}
+
+// One unit in the last place of fp16 at `value` (the spacing of the fp16 grid around it).
+inline double Fp16Ulp(double value)
+{
+   const double magnitude = std::fabs(value);
+   const int exponent = magnitude == 0.0 ? -14 : std::max(static_cast<int>(std::floor(std::log2(magnitude))), -14);
+   return std::ldexp(1.0, exponent - 10);
 }
 
 // ---- fixture ------------------------------------------------------------------------------
@@ -174,6 +232,40 @@ protected:
       }
       EXPECT_EQ(mismatches, 0u) << what << ": " << mismatches << " of " << expected.size()
                                 << " elements differ from the exact reference";
+   }
+
+   // Expects `actual` within a relative tolerance of `expected`, for outputs that pass through a
+   // float operator (Softmax) after the quantized region. Same reporting as ExpectExact.
+   static void ExpectClose(const std::vector<float> &actual, const std::vector<float> &expected, double relTol,
+                           const std::string &what)
+   {
+      ASSERT_EQ(actual.size(), expected.size()) << what;
+      std::size_t mismatches = 0;
+      for (std::size_t i = 0; i < expected.size(); ++i) {
+         if (std::fabs(actual[i] - expected[i]) <= relTol * std::fabs(expected[i]))
+            continue;
+         if (++mismatches <= 5)
+            ADD_FAILURE() << what << ": at i=" << i << " got " << actual[i] << ", expected " << expected[i];
+      }
+      EXPECT_EQ(mismatches, 0u) << what << ": " << mismatches << " of " << expected.size()
+                                << " elements outside relative tolerance " << relTol;
+   }
+
+   // Expects `actual` within `ulps` fp16 ulps of `expected`, for fp16 outputs of float operators
+   // (LayerNormalization, Softmax) whose internal arithmetic the reference does not replicate.
+   static void ExpectWithinFp16Ulps(const std::vector<float> &actual, const std::vector<float> &expected, double ulps,
+                                    const std::string &what)
+   {
+      ASSERT_EQ(actual.size(), expected.size()) << what;
+      std::size_t mismatches = 0;
+      for (std::size_t i = 0; i < expected.size(); ++i) {
+         if (std::fabs(static_cast<double>(actual[i]) - expected[i]) <= ulps * Fp16Ulp(expected[i]))
+            continue;
+         if (++mismatches <= 5)
+            ADD_FAILURE() << what << ": at i=" << i << " got " << actual[i] << ", expected " << expected[i];
+      }
+      EXPECT_EQ(mismatches, 0u) << what << ": " << mismatches << " of " << expected.size()
+                                << " elements more than " << ulps << " fp16 ulp from the reference";
    }
 
    // Runs a dense fixture with int8 code I/O against the exact reference.

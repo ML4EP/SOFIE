@@ -43,7 +43,8 @@ bool IsBakeableCodeType(ETensorType type)
    switch (type) {
    case ETensorType::INT8:
    case ETensorType::UINT8:
-   case ETensorType::FLOAT8E4M3FN: return true;
+   case ETensorType::FLOAT8E4M3FN:
+   case ETensorType::FLOAT16: return true;
    default: return false;
    }
 }
@@ -54,7 +55,8 @@ bool HasKernelCodes(const QuantSpec &spec)
       return false;
    switch (spec.encoding) {
    case EQuantEncoding::Integer:
-   case EQuantEncoding::FP8E4M3: return IsBakeableCodeType(spec.CodeType());
+   case EQuantEncoding::FP8E4M3:
+   case EQuantEncoding::FP16: return IsBakeableCodeType(spec.CodeType());
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -70,6 +72,7 @@ std::string QuantEncodeExpression(const QuantSpec &spec, const std::string &valu
              ExactDoubleLiteral(spec.codeMin) + ", " + ExactDoubleLiteral(spec.codeMax) + ", " +
              std::to_string(static_cast<int>(spec.rounding)) + ")";
    case EQuantEncoding::FP8E4M3: return "SOFIE::QuantCodec::EncodeE4M3Scaled(" + value + ", " + scale + ")";
+   case EQuantEncoding::FP16: return "SOFIE::QuantCodec::EncodeFp16Scaled(" + value + ", " + scale + ")";
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -81,6 +84,7 @@ std::string QuantUnscaledCodeExpression(const QuantSpec &spec, const std::string
    switch (spec.encoding) {
    case EQuantEncoding::Integer: return "static_cast<double>(" + code + ")";
    case EQuantEncoding::FP8E4M3: return "SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(" + code + "))";
+   case EQuantEncoding::FP16: return "SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(" + code + "))";
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -94,7 +98,8 @@ std::string QuantDecodeExpression(const QuantSpec &spec, const std::string &code
    case EQuantEncoding::Integer:
       return "SOFIE::QuantCodec::DecodeInteger(" + QuantUnscaledCodeExpression(spec, code) + ", " + scale + ", " +
              zeroPoint + ")";
-   case EQuantEncoding::FP8E4M3: return "(" + QuantUnscaledCodeExpression(spec, code) + " * " + scale + ")";
+   case EQuantEncoding::FP8E4M3:
+   case EQuantEncoding::FP16: return "(" + QuantUnscaledCodeExpression(spec, code) + " * " + scale + ")";
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -119,6 +124,7 @@ double QuantEncodeValue(const QuantSpec &spec, double value, std::size_t channel
       return QuantCodec::EncodeInteger(value, spec.Scale(channel), static_cast<double>(spec.ZeroPoint(channel)),
                                        spec.codeMin, spec.codeMax, static_cast<int>(spec.rounding));
    case EQuantEncoding::FP8E4M3: return static_cast<double>(QuantCodec::EncodeE4M3Scaled(value, spec.Scale(channel)));
+   case EQuantEncoding::FP16: return static_cast<double>(QuantCodec::EncodeFp16Scaled(value, spec.Scale(channel)));
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -132,6 +138,8 @@ double QuantDecodeCode(const QuantSpec &spec, double code, std::size_t channel)
       return QuantCodec::DecodeInteger(code, spec.Scale(channel), static_cast<double>(spec.ZeroPoint(channel)));
    case EQuantEncoding::FP8E4M3:
       return QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(code)) * spec.Scale(channel);
+   case EQuantEncoding::FP16:
+      return QuantCodec::DecodeFp16(static_cast<std::uint16_t>(code)) * spec.Scale(channel);
    case EQuantEncoding::FP8E5M2:
    case EQuantEncoding::Undefined: break;
    }
@@ -144,6 +152,7 @@ std::shared_ptr<void> PackCodes(ETensorType type, const std::vector<double> &cod
    case ETensorType::INT8: return Pack<std::int8_t>(codes);
    case ETensorType::UINT8:
    case ETensorType::FLOAT8E4M3FN: return Pack<std::uint8_t>(codes);
+   case ETensorType::FLOAT16: return Pack<std::uint16_t>(codes);
    default: break;
    }
    throw std::runtime_error("SOFIE quantization cannot bake codes of type " + ConvertTypeToString(type));
@@ -155,6 +164,7 @@ std::vector<double> UnpackCodes(ETensorType type, const void *data, std::size_t 
    case ETensorType::INT8: return Unpack<std::int8_t>(data, count);
    case ETensorType::UINT8:
    case ETensorType::FLOAT8E4M3FN: return Unpack<std::uint8_t>(data, count);
+   case ETensorType::FLOAT16: return Unpack<std::uint16_t>(data, count);
    default: break;
    }
    throw std::runtime_error("SOFIE quantization cannot read codes of type " + ConvertTypeToString(type));

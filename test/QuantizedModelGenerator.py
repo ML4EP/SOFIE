@@ -22,9 +22,14 @@ from onnx import TensorProto, helper, numpy_helper
 
 FLOAT8E4M3FN = "float8e4m3fn"
 _DATA = None
+# --only PREFIX writes just the fixtures whose name starts with PREFIX, leaving the others' files
+# untouched (onnx serialization is not byte-stable).
+_ONLY = None
 
 
 def emit(name, nodes, inputs, outputs, initializers, opset, ir, extra_opsets=()):
+    if _ONLY is not None and not name.startswith(_ONLY):
+        return
     graph = helper.make_graph(nodes, name, inputs, outputs, initializers)
     imports = [helper.make_opsetid("", opset)] + [helper.make_opsetid(d, v) for d, v in extra_opsets]
     model = helper.make_model(graph, opset_imports=imports)
@@ -105,6 +110,15 @@ def e4m3_codes(name, values, shape):
         raise SystemExit(f"{name}: values are not exact in E4M3; the fixture would not be bit-exact")
     return helper.make_tensor(name, TensorProto.FLOAT8E4M3FN, shape,
                               codes.view(np.uint8).tobytes(), raw=True)
+
+
+def fp16_values(name, values, shape):
+    """A FLOAT16 initializer, refusing values fp16 cannot hold exactly."""
+    exact = np.array(values, dtype=np.float32)
+    halves = exact.astype(np.float16)
+    if not np.array_equal(halves.astype(np.float32), exact):
+        raise SystemExit(f"{name}: values are not exact in fp16; the fixture would not be bit-exact")
+    return helper.make_tensor(name, TensorProto.FLOAT16, shape, halves.view(np.uint16).tobytes(), raw=True)
 
 
 def fp8_zero_point(name="fp8_zp"):
@@ -1638,6 +1652,138 @@ def emit_qonnx_quantmlp():
          opset=21, ir=10, extra_opsets=[('qonnx.custom_op.general', 1)])
 
 
+# ============================================================================================
+# FP16 native fixtures: Cast to FLOAT16 and FLOAT16 initializers, typed as ONNX types them, so
+# every FLOAT16 result rounds to fp16 (the parser makes each rounding an explicit Cast). Weights
+# are small multiples of 1/4, exact in fp16; inputs are float and off the fp16 grid where the
+# test wants a Cast to round. Mirrored by test/alpaka/quantization/TestQuantizationFP16.cxx.
+# ============================================================================================
+
+F16, F32 = TensorProto.FLOAT16, TensorProto.FLOAT
+
+
+def _fp16_w(i):
+    return (float((i * 7 + 5) % 11) - 5.0) * 0.25
+
+
+def _fp16_b(i):
+    return (float((i * 5 + 1) % 9) - 4.0) * 0.5
+
+
+def cast(src, dst, to):
+    return node("Cast", [src], [dst], to=to)
+
+
+def emit_fp16_cast_roundtrip():
+    # x[64] -> Cast FLOAT16 -> Cast FLOAT: the encode / decode pair on its own.
+    emit21("FP16_CastRoundTrip", [cast("x", "x16", F16), cast("x16", "y", F32)],
+           [vi("x", F32, [64])], [vi("y", F32, [64])], [])
+
+
+def emit_fp16_matmul_add():
+    # Cast(x[8,16]) @ w16[16,16] + b16[16], both results FLOAT16 (two roundings), Cast FLOAT.
+    m, k, n = 8, 16, 16
+    emit21("FP16_MatMul_Add",
+           [cast("x", "x16", F16), node("MatMul", ["x16", "w16"], ["mm"]), node("Add", ["mm", "b16"], ["s"]),
+            cast("s", "y", F32)],
+           [vi("x", F32, [m, k])], [vi("y", F32, [m, n])],
+           [fp16_values("w16", [_fp16_w(i) for i in range(k * n)], [k, n]),
+            fp16_values("b16", [_fp16_b(i) for i in range(n)], [n])])
+
+
+def emit_fp16_gemm_bias():
+    # Gemm(Cast(x[8,16]), w16[24,16]^T, b16[24]): one FLOAT16 result, which is also the graph
+    # output (delivered as float). N = 24 and K = 16 are not both multiples of 16.
+    m, k, n = 8, 16, 24
+    emit21("FP16_Gemm_Bias",
+           [cast("x", "x16", F16), node("Gemm", ["x16", "w16", "b16"], ["y"], alpha=1.0, beta=1.0, transB=1)],
+           [vi("x", F32, [m, k])], [vi("y", F16, [m, n])],
+           [fp16_values("w16", [_fp16_w(i) for i in range(n * k)], [n, k]),
+            fp16_values("b16", [_fp16_b(i) for i in range(n)], [n])])
+
+
+def emit_fp16_batched_matmul():
+    # q @ q^T per (batch, head) on two runtime fp16 operands, as FP8_BatchedMatMul. The graph has
+    # no initializers: the test chooses q (multiples of 3/8, sums that round in fp16).
+    b, h, t, d = 2, 4, 8, 16
+    emit21("FP16_BatchedMatMul",
+           [cast("q", "q16", F16), node("Transpose", ["q"], ["k_t"], perm=[0, 1, 3, 2]), cast("k_t", "k16", F16),
+            node("MatMul", ["q16", "k16"], ["s"]), cast("s", "scores", F32)],
+           [vi("q", F32, [b, h, t, d])], [vi("scores", F32, [b, h, t, t])], [])
+
+
+def emit_fp16_conv(depthwise):
+    # Conv2D on Cast(x[1,4,8,8]) with an fp16 weight and bias, padding 1.
+    c, hw, kernel = 4, 8, 3
+    oc = c if depthwise else 8
+    shape = [oc, 1 if depthwise else c, kernel, kernel]
+    emit21("FP16_DepthwiseConv" if depthwise else "FP16_Conv",
+           [cast("x", "x16", F16),
+            node("Conv", ["x16", "w16", "b16"], ["conv"], group=c if depthwise else 1,
+                 kernel_shape=[kernel, kernel], pads=[1, 1, 1, 1], strides=[1, 1]),
+            cast("conv", "y", F32)],
+           [vi("x", F32, [1, c, hw, hw])], [vi("y", F32, [1, oc, hw, hw])],
+           [fp16_values("w16", [_fp16_w(i) for i in range(int(np.prod(shape)))], shape),
+            fp16_values("b16", [_fp16_b(i) for i in range(oc)], [oc])])
+
+
+def emit_fp16_elementwise(op):
+    # Cast(x[8,16]) <op> c16[1,16], broadcast over rows.
+    rows, cols = 8, 16
+    values = [_fp16_b(i) for i in range(cols)] if op == "Add" else [1.25 + (i % 3) * 0.5 for i in range(cols)]
+    emit21(f"FP16_NativeElementwise{op}",
+           [cast("x", "x16", F16), node(op, ["x16", "c16"], ["r"]), cast("r", "y", F32)],
+           [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])],
+           [fp16_values("c16", values, [1, cols])])
+
+
+def emit_fp16_gather():
+    # Gather rows of an fp16 table [6, 4].
+    rows, cols = 6, 4
+    emit21("FP16_GatherTable", [node("Gather", ["t16", "indices"], ["g"], axis=0), cast("g", "y", F32)],
+           [vi("indices", TensorProto.INT64, [3])], [vi("y", F32, [3, cols])],
+           [fp16_values("t16", [_fp16_w(i) * 1.5 for i in range(rows * cols)], [rows, cols])])
+
+
+def emit_fp16_movement_carrier():
+    # Cast(x[8,32]) -> Reshape [4,64] -> Transpose [64,4] -> MatMul w16[4,4]: fp16 codes move
+    # through the data-movement operators.
+    emit21("FP16_MovementCarrier",
+           [cast("x", "x16", F16), node("Reshape", ["x16", "shape"], ["r"]), node("Transpose", ["r"], ["t"], perm=[1, 0]),
+            node("MatMul", ["t", "w16"], ["mm"]), cast("mm", "y", F32)],
+           [vi("x", F32, [8, 32])], [vi("y", F32, [64, 4])],
+           [from_values("shape", np.int64, [2], [4, 64]),
+            fp16_values("w16", [_fp16_w(i) for i in range(16)], [4, 4])])
+
+
+def emit_fp16_normalizations():
+    # Float operators that write an fp16 output through the grid helpers: LayerNormalization (a
+    # snapped store) and Softmax (a codes store).
+    rows, cols = 8, 32
+    emit21("FP16_LayerNorm",
+           [cast("x", "x16", F16), node("LayerNormalization", ["x16", "g16", "b16"], ["ln"], axis=-1, epsilon=1e-5),
+            cast("ln", "y", F32)],
+           [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])],
+           [fp16_values("g16", [1.0 + (i % 4) * 0.25 for i in range(cols)], [cols]),
+            fp16_values("b16", [_fp16_b(i) * 0.25 for i in range(cols)], [cols])])
+    emit21("FP16_Softmax", [cast("x", "x16", F16), node("Softmax", ["x16"], ["p"], axis=-1), cast("p", "y", F32)],
+           [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])], [])
+
+
+def emit_fp16_family():
+    emit_fp16_cast_roundtrip()
+    emit_fp16_matmul_add()
+    emit_fp16_gemm_bias()
+    emit_fp16_batched_matmul()
+    emit_fp16_conv(depthwise=False)
+    emit_fp16_conv(depthwise=True)
+    emit_fp16_elementwise("Add")
+    emit_fp16_elementwise("Mul")
+    emit_fp16_gather()
+    emit_fp16_movement_carrier()
+    emit_fp16_normalizations()
+
+
 def main():
     emit_depthwise_conv()
     emit_asymmetric_conv()
@@ -1694,7 +1840,13 @@ def main():
     emit_fp8_qdq_gemm(with_relu=True)
     emit_qdq_gather(per_channel=False)
     emit_qdq_gather(per_channel=True)
+    emit_fp16_family()
 
 
 if __name__ == "__main__":
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--only":
+        _ONLY = sys.argv[2]
+    elif len(sys.argv) != 1:
+        raise SystemExit("usage: QuantizedModelGenerator.py [--only NAME_PREFIX]")
     main()

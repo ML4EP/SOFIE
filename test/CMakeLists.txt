@@ -25,6 +25,13 @@ add_executable(TestCoreStandalone TestCoreStandalone.cxx)
 target_link_libraries(TestCoreStandalone PRIVATE SOFIE_core GTest::gtest GTest::gtest_main)
 add_test(NAME TestCoreStandalone COMMAND TestCoreStandalone)
 
+# Host checks of the quantization codec (no GPU needed).
+if(SOFIE_WITH_QUANTIZATION)
+  add_executable(TestQuantizationCodec TestQuantizationCodec.cxx)
+  target_link_libraries(TestQuantizationCodec PRIVATE SOFIE_quantization GTest::gtest GTest::gtest_main)
+  add_test(NAME TestQuantizationCodec COMMAND TestQuantizationCodec)
+endif()
+
 set(ALPAKA_BACKEND "cuda"
     CACHE STRING "Alpaka backend to test (cuda, cpu, hip, sycl)")
 set_property(CACHE ALPAKA_BACKEND PROPERTY STRINGS cuda cpu hip sycl)
@@ -190,7 +197,9 @@ if (ENABLE_ALPAKA_TESTS)
       alpaka/quantization/TestQuantizationLinear.cxx
       alpaka/quantization/TestQuantizationBatchedMatMul.cxx
       alpaka/quantization/TestQuantizationGraphRewrites.cxx
+      alpaka/quantization/TestQuantizationElementwiseGather.cxx
       alpaka/quantization/TestQuantizationFP8.cxx
+      alpaka/quantization/TestQuantizationFP16.cxx
     )
 
     set_source_files_properties(

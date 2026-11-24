@@ -47,9 +47,14 @@ std::size_t QuantSpecChannelStride(const QuantSpec &spec, const std::vector<std:
 
 // ---- model tensors ----------------------------------------------------------------------
 
-// Returns an initializer's values as doubles, whatever its numeric type. Throws, naming
-// `context`, when `name` is not an initialized tensor, has an unsupported type or is empty.
+// Returns an initializer's elements as doubles, whatever its numeric type; low-precision float
+// types (float8, FLOAT16) come back as their code bits. Throws, naming `context`, when `name` is
+// not an initialized tensor, has an unsupported type or is empty.
 std::vector<double> ReadInitializerAsDouble(RModel &model, const std::string &name, const std::string &context);
+
+// Same as ReadInitializerAsDouble, but FLOAT16 elements are decoded to their values (fp16 Q/DQ
+// scales).
+std::vector<double> ReadInitializerValues(RModel &model, const std::string &name, const std::string &context);
 
 // Returns a constant's codes as whole numbers or raw float8 bytes. Throws when its storage is
 // not a bakeable code type.

@@ -467,11 +467,9 @@ public:
                      ExactDoubleLiteral(fQuantClipHigh) + ") : v);\n";
             }
             if (fOutputGrid && fOutputGrid->IsFloatingPoint()) {
-               // FP8: divides by the scale in double, rounds to float, then applies the
-               // portable saturating E4M3 encode. No zero point.
-               op += I4 + "auto q = SOFIE::QuantCodec::EncodeE4M3(static_cast<double>(static_cast<float>("
-                     "static_cast<double>(v) / " + ExactDoubleLiteral(fOutputGrid->scale) + ")));\n";
-               op += I4 + "Y[base + k] = static_cast<TOut>(q);\n";
+               // Float grids (E4M3, fp16): the shared encode divides by the scale in double,
+               // rounds to float, then encodes. No zero point.
+               op += EncodeToGridStatements("Y[base + k]", "v", *fOutputGrid, I4);
             } else if (fOutputGrid) {
                // Matches the QuantEncode boundary: round half to even, add the zero point, saturate.
                const auto qMin = static_cast<std::int64_t>(fOutputGrid->codeMin);

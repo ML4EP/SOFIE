@@ -6,6 +6,7 @@
 #include <memory>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 
 // forward declaration
 namespace onnx {
@@ -43,6 +44,14 @@ private:
    std::unordered_map<std::string, int> fOpsetVersionMap;
    // flag list of fused operators
    std::vector<bool> fFusedOperators;
+   // Tensors whose ONNX type is FLOAT16. The type map records them as FLOAT, so every float
+   // operator parser accepts them; the quantization workflow turns them into fp16 codes.
+   std::unordered_set<std::string> fFloat16Tensors;
+
+   // ONNX-exact fp16 rounding. Returns the (node, output) pairs whose ONNX type is FLOAT16 and
+   // whose value an fp16 computation must round: ParseONNXGraph renames each such output y to
+   // y_sofie_fp32 and adds Cast(y_sofie_fp32 -> y, to=FLOAT16) behind it.
+   std::vector<std::pair<int, int>> Float16OutputsToRound(const onnx::GraphProto &graph) const;
 
 
 public:
@@ -66,6 +75,9 @@ public:
 
    // Check if the type of the tensor is registered
    bool IsRegisteredTensorType(const std::string & /*name*/);
+
+   // True when the tensor's ONNX type is FLOAT16 (registered as FLOAT, see fFloat16Tensors)
+   bool IsFloat16Tensor(const std::string &name) const;
 
    // check verbosity
    bool Verbose() const {

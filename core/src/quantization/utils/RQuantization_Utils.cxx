@@ -1,6 +1,7 @@
 #include "SOFIE/quantization/utils/RQuantization_Utils.hxx"
 
 #include "SOFIE/RQuantization.hxx"
+#include "SOFIE/quantization/spec/RQuantization_Codec.hxx"
 #include "SOFIE/quantization/spec/RQuantization_CodeFormat.hxx"
 
 #include <stdexcept>
@@ -57,6 +58,7 @@ std::vector<double> ReadInitializerAsDouble(RModel &model, const std::string &na
    case ETensorType::INT8: append(model.GetTensorData<std::int8_t>(name)); break;
    case ETensorType::UINT8:
    case ETensorType::FLOAT8E4M3FN: append(model.GetTensorData<std::uint8_t>(name)); break;
+   case ETensorType::FLOAT16: append(model.GetTensorData<std::uint16_t>(name)); break;
    case ETensorType::INT16: append(model.GetTensorData<std::int16_t>(name)); break;
    case ETensorType::UINT16: append(model.GetTensorData<std::uint16_t>(name)); break;
    case ETensorType::INT32: append(model.GetTensorData<std::int32_t>(name)); break;
@@ -67,6 +69,15 @@ std::vector<double> ReadInitializerAsDouble(RModel &model, const std::string &na
    }
    if (values.empty())
       throw std::runtime_error(context + ": " + name + " is empty");
+   return values;
+}
+
+std::vector<double> ReadInitializerValues(RModel &model, const std::string &name, const std::string &context)
+{
+   auto values = ReadInitializerAsDouble(model, name, context);
+   if (model.GetTensorType(name) == ETensorType::FLOAT16)
+      for (auto &value : values)
+         value = QuantCodec::DecodeFp16(static_cast<std::uint16_t>(value));
    return values;
 }
 

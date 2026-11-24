@@ -14,7 +14,7 @@ QuantSpec ResolveQuantSpec(RModel &model, const QuantBoundaryParameters &params,
 {
    const std::string context = "SOFIE " + params.origin;
    const auto scales = params.scaleValue ? std::vector<double>{*params.scaleValue}
-                                         : ReadInitializerAsDouble(model, params.scaleTensor, context + " scale");
+                                         : ReadInitializerValues(model, params.scaleTensor, context + " scale");
    for (double scale : scales)
       if (!(scale > 0.0) || !std::isfinite(scale))
          throw std::runtime_error(context + ": scales must be positive and finite");
@@ -30,6 +30,15 @@ QuantSpec ResolveQuantSpec(RModel &model, const QuantBoundaryParameters &params,
             if (zp != 0.0)
                throw std::runtime_error(context + ": float8 zero points must be zero");
       return MakeFloat8QuantSpec(params.encoding, scales[0]);
+   }
+   if (params.encoding == EQuantEncoding::FP16) {
+      if (scales.size() != 1)
+         throw std::runtime_error(context + ": fp16 supports a per-tensor scale only");
+      if (!params.zeroPointTensor.empty())
+         for (double zp : ReadInitializerAsDouble(model, params.zeroPointTensor, context + " zero point"))
+            if (zp != 0.0)
+               throw std::runtime_error(context + ": fp16 zero points must be zero");
+      return MakeFloat16QuantSpec(scales[0]);
    }
 
    std::vector<std::int64_t> zeroPoints{0};

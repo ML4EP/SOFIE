@@ -37,22 +37,24 @@ inline std::string ExactDoubleLiteral(double value)
 
 // Kind of grid a fused boundary encodes onto. Integer and float8 grids share
 // value = (code - zeroPoint) * scale and differ only in the set of codes.
-enum class EQuantizationGridKind { Undefined = 0, Integer = 1, Float8E4M3 = 2, Float8E5M2 = 3 };
+enum class EQuantizationGridKind { Undefined = 0, Integer = 1, Float8E4M3 = 2, Float8E5M2 = 3, Float16 = 4 };
 
 struct QuantizationGrid {
    EQuantizationGridKind kind = EQuantizationGridKind::Undefined;
    double scale = 1.0;
-   std::int64_t zeroPoint = 0;   // Always 0 for float8, which has no zero point.
+   std::int64_t zeroPoint = 0;   // Always 0 for float8 and fp16, which have no zero point.
    EQuantizationGranularity granularity = EQuantizationGranularity::PerTensor;
    EQuantizationRoundingMode rounding = EQuantizationRoundingMode::UNDEFINED;
-   // Extremes of the representable code set: -128/127 for int8, -448/448 for E4M3.
+   // Extremes of the representable code set: -128/127 for int8, -448/448 for E4M3,
+   // -65504/65504 for fp16.
    double codeMin = 0.0;
    double codeMax = 0.0;
 
    bool IsDefined() const { return kind != EQuantizationGridKind::Undefined; }
    bool IsFloatingPoint() const
    {
-      return kind == EQuantizationGridKind::Float8E4M3 || kind == EQuantizationGridKind::Float8E5M2;
+      return kind == EQuantizationGridKind::Float8E4M3 || kind == EQuantizationGridKind::Float8E5M2 ||
+             kind == EQuantizationGridKind::Float16;
    }
 };
 
@@ -90,12 +92,22 @@ inline std::string IntegerEncodeExpression(const std::string &valueExpr, const Q
           ExactDoubleLiteral(grid.codeMin) + ", " + ExactDoubleLiteral(grid.codeMax) + ")";
 }
 
-// Returns the float8 encode: the scale division in double, rounded to float, then the saturating
-// E4M3 encode.
-inline std::string FP8EncodeExpression(const std::string &valueExpr, const QuantizationGrid &grid)
+// Returns the encode onto a floating-point grid: the scale division in double, rounded to float,
+// then the fp16 encode (Float16) or the saturating E4M3 encode (float8).
+inline std::string FloatGridEncodeExpression(const std::string &valueExpr, const QuantizationGrid &grid)
 {
-   return "SOFIE::QuantCodec::EncodeE4M3Scaled(static_cast<double>(" + valueExpr + "), " +
+   const char *encode =
+      grid.kind == EQuantizationGridKind::Float16 ? "EncodeFp16Scaled" : "EncodeE4M3Scaled";
+   return std::string("SOFIE::QuantCodec::") + encode + "(static_cast<double>(" + valueExpr + "), " +
           ExactDoubleLiteral(grid.scale) + ")";
+}
+
+// Returns the unscaled decode of a floating-point grid's code, as a double.
+inline std::string FloatGridDecodeExpression(const std::string &codeExpr, const QuantizationGrid &grid)
+{
+   if (grid.kind == EQuantizationGridKind::Float16)
+      return "SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(" + codeExpr + "))";
+   return "SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(" + codeExpr + "))";
 }
 
 // Emits a fused fake-quant boundary: an encode onto the grid and a decode straight back,
@@ -105,8 +117,8 @@ inline std::string FakeQuantRoundTripStatements(const std::string &resultVar, co
 {
    const std::string scale = ExactDoubleLiteral(grid.scale);
    if (grid.IsFloatingPoint())
-      return indent + "float const " + resultVar + " = static_cast<float>(SOFIE::QuantCodec::DecodeE4M3(" +
-             FP8EncodeExpression(valueExpr, grid) + ") * " + scale + ");\n";
+      return indent + "float const " + resultVar + " = static_cast<float>(" +
+             FloatGridDecodeExpression(FloatGridEncodeExpression(valueExpr, grid), grid) + " * " + scale + ");\n";
    return indent + "double const " + resultVar + " = SOFIE::QuantCodec::DecodeInteger(" +
           IntegerEncodeExpression(valueExpr, grid) + ", " + scale + ", " + std::to_string(grid.zeroPoint) +
           ".0);\n";
@@ -117,7 +129,7 @@ inline std::string EncodeToGridStatements(const std::string &destExpr, const std
                                           const QuantizationGrid &grid, const std::string &indent)
 {
    const std::string code =
-      grid.IsFloatingPoint() ? FP8EncodeExpression(valueExpr, grid) : IntegerEncodeExpression(valueExpr, grid);
+      grid.IsFloatingPoint() ? FloatGridEncodeExpression(valueExpr, grid) : IntegerEncodeExpression(valueExpr, grid);
    return indent + destExpr + " = static_cast<std::remove_reference_t<decltype(" + destExpr + ")>>(" + code +
           ");\n";
 }

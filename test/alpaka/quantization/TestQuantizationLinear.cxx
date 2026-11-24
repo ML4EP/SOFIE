@@ -23,6 +23,15 @@
 #include "ONNX_QDQ_QuantMLP_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_ReshapeGemm_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_ResidualAdd_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantGemm_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMul_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMul_Relu_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMul_Chain_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMulMLP_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_AsymmetricConv_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_DepthwiseConv_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantConv_PerChannelWeight_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_GridCrossing_FromONNX_GPU_ALPAKA.hxx"
 
 
 namespace {
@@ -264,4 +273,229 @@ TEST_F(QuantizationAlpakaTest, QdqResidualAddMatchesExactReference)
    auto input_d = ToDevice(input);
    SOFIE_ONNX_QDQ_ResidualAdd::Session<Gpu> model("ONNX_QDQ_ResidualAdd_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, expected.size(), input_d), expected, "quantized dense -> residual Add");
+}
+
+// ---- int8 dense variants -----------------------------------------------------------------------
+
+namespace {
+
+// Input codes [rows, cols] shared by the int8 dense variants below.
+std::vector<std::int8_t> DenseInputCodes(Idx rows, Idx cols)
+{
+   std::vector<std::int8_t> codes(rows * cols);
+   for (Idx i = 0; i < codes.size(); ++i)
+      codes[i] = QuantizedLinearTestInputValue(i);
+   return codes;
+}
+
+// acc[m, n] = sum_k (x[m, k] - xZeroPoint) * w(k, n), on int8 codes.
+template <typename TWeight>
+std::vector<std::int32_t> DenseAccumulate(const std::vector<std::int8_t> &x, Idx M, Idx K, Idx N, TWeight w,
+                                          int xZeroPoint = 0)
+{
+   std::vector<std::int32_t> acc(M * N, 0);
+   for (Idx m = 0; m < M; ++m)
+      for (Idx n = 0; n < N; ++n)
+         for (Idx k = 0; k < K; ++k)
+            acc[m * N + n] += (x[m * K + k] - xZeroPoint) * w(k, n);
+   return acc;
+}
+
+} // namespace
+
+// A nonzero input zero point (3) with a symmetric weight: the lowering corrects the product with
+// the weight's column sums. Mirrors emit_asymmetric_matmul and emit_asymmetric_gemm.
+TEST_F(QuantizationAlpakaTest, AsymmetricInputDenseStaysExact)
+{
+   constexpr Idx M = 256, K = 64, N = 64;
+   constexpr double sX = 0.03125, sW = 0.015625, sY = 0.015625;
+   const auto x = DenseInputCodes(M, K);
+   auto x_d = ToDevice(x);
+
+   auto expectedFor = [&](auto w) {
+      const auto acc = DenseAccumulate(x, M, K, N, w, 3);
+      std::vector<std::int8_t> y(acc.size());
+      for (Idx i = 0; i < acc.size(); ++i)
+         y[i] = static_cast<std::int8_t>(EncodeInt8(acc[i] * sX * sW, sY));
+      return y;
+   };
+   // MatMul reads W as [K, N]; the Gemm (transB = 1) as [N, K].
+   SOFIE_ONNX_QDQ_QuantMatMul_AsymmetricInput::Session<Gpu> matMul(
+      "ONNX_QDQ_QuantMatMul_AsymmetricInput_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(matMul, M * N, x_d),
+               expectedFor([](Idx k, Idx n) { return GeneratorInt8Code(k * N + n); }), "asymmetric-input MatMul");
+   SOFIE_ONNX_QDQ_QuantGemm_AsymmetricInput::Session<Gpu> gemm(
+      "ONNX_QDQ_QuantGemm_AsymmetricInput_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(gemm, M * N, x_d),
+               expectedFor([](Idx k, Idx n) { return GeneratorInt8Code(n * K + k); }), "asymmetric-input Gemm");
+}
+
+// A Relu between the MatMul and its output boundary, folded into the output clamp as Clip(0, inf).
+// Mirrors emit_matmul_relu.
+TEST_F(QuantizationAlpakaTest, QdqMatMulReluMatchesExactReference)
+{
+   constexpr Idx M = 256, K = 64, N = 64;
+   constexpr double sX = 0.03125, sW = 0.015625, sY = 0.015625;
+   const auto x = DenseInputCodes(M, K);
+   const auto acc = DenseAccumulate(x, M, K, N, [](Idx k, Idx n) { return GeneratorInt8Code(k * N + n); });
+   std::vector<std::int8_t> expected(acc.size());
+   for (Idx i = 0; i < acc.size(); ++i)
+      expected[i] = static_cast<std::int8_t>(EncodeInt8(std::max(acc[i] * sX * sW, 0.0), sY));
+
+   auto x_d = ToDevice(x);
+   SOFIE_ONNX_QDQ_QuantMatMul_Relu::Session<Gpu> model("ONNX_QDQ_QuantMatMul_Relu_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(model, M * N, x_d), expected, "MatMul -> Relu -> Q");
+}
+
+// Four MatMul layers whose int8 carriers hand off directly. Mirrors emit_onnx_qdq_quantmatmul_chain.
+TEST_F(QuantizationAlpakaTest, QdqMatMulChainMatchesExactReference)
+{
+   constexpr Idx M = 64, D = 128;
+   constexpr double sAct = 0.25, sW = 0.125;
+   std::vector<std::int8_t> codes(M * D);
+   for (Idx i = 0; i < codes.size(); ++i)
+      codes[i] = static_cast<std::int8_t>(static_cast<int>((i * 7 + 3) % 5) - 2);
+   auto input_d = ToDevice(codes);
+
+   std::vector<std::int8_t> layer = codes;
+   for (Idx offset : {0, 3, 6, 0}) {
+      const auto acc = DenseAccumulate(layer, M, D, D, [offset](Idx k, Idx n) {
+         return static_cast<int>((k * D + n + offset) % 9) - 4;
+      });
+      for (Idx i = 0; i < acc.size(); ++i)
+         layer[i] = static_cast<std::int8_t>(EncodeInt8(acc[i] * sAct * sW, sAct));
+   }
+
+   SOFIE_ONNX_QDQ_QuantMatMul_Chain::Session<Gpu> model("ONNX_QDQ_QuantMatMul_Chain_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(model, M * D, input_d), layer, "four chained MatMul layers");
+}
+
+// MatMul -> Q/DQ -> Relu -> Q/DQ -> MatMul: epilogue absorption of the Relu pair and the int8
+// carrier handoff between layers. Mirrors emit_matmul_mlp.
+TEST_F(QuantizationAlpakaTest, QdqMatMulMlpMatchesExactReference)
+{
+   constexpr Idx M = 32, K = 256, H = 256;
+   constexpr double sIn = 0.03125, sW = 0.015625, sMid = 0.125, sOut = 0.25;
+   const auto x = DenseInputCodes(M, K);
+
+   const auto acc1 = DenseAccumulate(x, M, K, H, [](Idx k, Idx n) { return GeneratorInt8Code(k * H + n, 3); });
+   std::vector<std::int8_t> hidden(acc1.size());
+   for (Idx i = 0; i < acc1.size(); ++i) {
+      const int mid = EncodeInt8(acc1[i] * sIn * sW, sMid);
+      hidden[i] = static_cast<std::int8_t>(EncodeInt8(std::max(mid * sMid, 0.0), sMid));   // Relu, s_act == s_mid
+   }
+   const auto acc2 = DenseAccumulate(hidden, M, H, H, [](Idx k, Idx n) { return GeneratorInt8Code(k * H + n, 5); });
+   std::vector<std::int8_t> expected(acc2.size());
+   for (Idx i = 0; i < acc2.size(); ++i)
+      expected[i] = static_cast<std::int8_t>(EncodeInt8(acc2[i] * sMid * sW, sOut));
+
+   auto x_d = ToDevice(x);
+   SOFIE_ONNX_QDQ_QuantMatMulMLP::Session<Gpu> model("ONNX_QDQ_QuantMatMulMLP_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(model, M * H, x_d), expected, "two-layer MatMul MLP");
+}
+
+// A dense block crossing four grids: int8 hidden, a uint8 activation grid, the int8 input grid of
+// the second Gemm, and the int8 output, each behind a Clip. Mirrors emit_onnx_qdq_gridcrossing.
+TEST_F(QuantizationAlpakaTest, QdqGridCrossingMatchesExactReference)
+{
+   constexpr Idx M = 8 * 64, D = 128, H = 256;
+   constexpr double s7 = 0.0078125, s8 = 0.00390625;   // 2^-7 (int8 grids), 2^-8 (weights, uint8 grid)
+   auto w1 = [](Idx k, Idx n) {
+      const Idx i = k * H + n;
+      return static_cast<int>((i * 2 - i / 256 + 3) % 15) - 7;
+   };
+   auto w2 = [](Idx k, Idx n) { return static_cast<int>(((k * D + n) * 2 + 9) % 15) - 7; };
+   auto bias1 = [](Idx n) { return (static_cast<double>(n % 5) - 2.0) * 0x1p-13; };
+   auto bias2 = [](Idx n) { return (static_cast<double>(n % 3) - 1.0) * 0x1p-14; };
+
+   // Half-step inputs exercise round-half-even at the first boundary.
+   std::vector<float> x(M * D);
+   std::vector<std::int8_t> xq(x.size());
+   for (Idx i = 0; i < x.size(); ++i) {
+      x[i] = static_cast<float>((static_cast<int>(i * 13 + 5) % 257 - 128) * s8);
+      xq[i] = static_cast<std::int8_t>(EncodeInt8(x[i], s7));
+   }
+
+   const auto acc1 = DenseAccumulate(xq, M, D, H, w1);
+   std::vector<std::int8_t> f(acc1.size());
+   for (Idx m = 0; m < M; ++m)
+      for (Idx n = 0; n < H; ++n) {
+         const int h = EncodeInt8(Clamp(acc1[m * H + n] * s7 * s8 + bias1(n), -1.0, 0.9921875), s7);
+         const double a = Clamp(std::nearbyint(Clamp(h * s7, 0.0, 0.99609375) / s8), 0.0, 255.0);   // uint8 grid
+         f[m * H + n] = static_cast<std::int8_t>(EncodeInt8(Clamp(a * s8, 0.0, 0.9921875), s7));
+      }
+   const auto acc2 = DenseAccumulate(f, M, H, D, w2);
+   std::vector<float> expected(acc2.size());
+   for (Idx m = 0; m < M; ++m)
+      for (Idx n = 0; n < D; ++n)
+         expected[m * D + n] = FakeQuantInt8(Clamp(acc2[m * D + n] * s7 * s8 + bias2(n), -1.0, 0.9921875), s7);
+
+   auto x_d = ToDevice(x);
+   SOFIE_ONNX_QDQ_GridCrossing::Session<Gpu> model("ONNX_QDQ_GridCrossing_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(model, M * D, x_d), expected, "dense block across int8 / uint8 grids");
+}
+
+// ---- int8 conv variants ------------------------------------------------------------------------
+// All three take int8 codes [1, 64, 256] and return int8 codes; input scale 2^-3, output 2^-2.
+
+namespace {
+
+constexpr Idx kConvC = 64, kConvL = 256;
+
+std::vector<std::int8_t> ConvInputCodes()
+{
+   std::vector<std::int8_t> codes(kConvC * kConvL);
+   for (Idx c = 0; c < kConvC; ++c)
+      for (Idx p = 0; p < kConvL; ++p)
+         codes[c * kConvL + p] = static_cast<std::int8_t>(static_cast<int>((c * 7 + p * 3) % 31) - 15);
+   return codes;
+}
+
+} // namespace
+
+TEST_F(QuantizationAlpakaTest, Int8ConvVariantsMatchExactReference)
+{
+   const auto x = ConvInputCodes();
+   auto x_d = ToDevice(x);
+   std::vector<std::int8_t> expected(kConvC * kConvL);
+
+   // Input zero point 1 on the input and the output: the direct centered-affine kernel.
+   // Mirrors emit_asymmetric_conv.
+   for (Idx oc = 0; oc < kConvC; ++oc)
+      for (Idx p = 0; p < kConvL; ++p) {
+         std::int32_t acc = 0;
+         for (Idx ic = 0; ic < kConvC; ++ic)
+            acc += (x[ic * kConvL + p] - 1) * GeneratorInt8Code(oc * kConvC + ic);
+         expected[oc * kConvL + p] = static_cast<std::int8_t>(EncodeAffine(acc * 0.125 * 0.0625, 0.25, 1));
+      }
+   SOFIE_ONNX_QDQ_AsymmetricConv::Session<Gpu> asymmetric("ONNX_QDQ_AsymmetricConv_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(asymmetric, expected.size(), x_d), expected, "asymmetric 1x1 Conv");
+
+   // Depthwise (group == channels), kernel 3, padding 1: the direct depthwise kernel.
+   // Mirrors emit_depthwise_conv.
+   for (Idx c = 0; c < kConvC; ++c)
+      for (Idx p = 0; p < kConvL; ++p) {
+         std::int32_t acc = 0;
+         for (Idx k = 0; k < 3; ++k) {
+            const long long q = static_cast<long long>(p + k) - 1;
+            if (q >= 0 && q < static_cast<long long>(kConvL))
+               acc += x[c * kConvL + q] * GeneratorInt8Code(c * 3 + k);
+         }
+         expected[c * kConvL + p] = static_cast<std::int8_t>(EncodeInt8(acc * 0.125 * 0.0625, 0.25));
+      }
+   SOFIE_ONNX_QDQ_DepthwiseConv::Session<Gpu> depthwise("ONNX_QDQ_DepthwiseConv_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(depthwise, expected.size(), x_d), expected, "depthwise Conv");
+
+   // Per-output-channel weight scales 2^-(4 + oc % 2). Mirrors emit_per_channel_conv.
+   for (Idx oc = 0; oc < kConvC; ++oc)
+      for (Idx p = 0; p < kConvL; ++p) {
+         std::int32_t acc = 0;
+         for (Idx ic = 0; ic < kConvC; ++ic)
+            acc += x[ic * kConvL + p] * GeneratorInt8Code(oc * kConvC + ic);
+         expected[oc * kConvL + p] =
+            static_cast<std::int8_t>(EncodeInt8(acc * 0.125 * std::ldexp(1.0, -4 - static_cast<int>(oc % 2)), 0.25));
+      }
+   SOFIE_ONNX_QDQ_QuantConv_PerChannelWeight::Session<Gpu> perChannel(
+      "ONNX_QDQ_QuantConv_PerChannelWeight_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(perChannel, expected.size(), x_d), expected, "per-channel-weight Conv");
 }

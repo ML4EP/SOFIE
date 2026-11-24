@@ -8,6 +8,19 @@
 #include "FP8_QDQ_OddScale_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_MatMul_Add_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_BatchedMatMul_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_Conv_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_DepthwiseConv_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_GatherTable_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_NativeElementwiseAdd_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_NativeElementwiseMul_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_ChainedMatMul_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_ClippedOutput_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_MatMulReluOut_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_MatMulReluFloat_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_FakeQuantOut_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_TransposedFakeQuantOut_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_Gemm_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_GemmRelu_FromONNX_GPU_ALPAKA.hxx"
 
 namespace {
 
@@ -22,6 +35,24 @@ float WValue(std::size_t i)
 float BiasValue(std::size_t i)
 {
    return static_cast<float>((i * 5 + 1) % 9) - 4.0f;
+}
+
+// Inputs that are not all on the E4M3 grid, so a native Cast has to round (ties included):
+// multiples of `step` in [-11 step, 11 step].
+std::vector<float> OffGridInput(Idx count, float step)
+{
+   std::vector<float> x(count);
+   for (Idx i = 0; i < count; ++i)
+      x[i] = (static_cast<float>((i * 5 + 1) % 23) - 11.0f) * step;
+   return x;
+}
+
+std::vector<float> RoundedToE4M3(const std::vector<float> &x)
+{
+   std::vector<float> r(x.size());
+   for (Idx i = 0; i < x.size(); ++i)
+      r[i] = static_cast<float>(RoundToE4M3(x[i]));
+   return r;
 }
 
 // Y[M,N] = X[M,K] @ W[K,N] + bias[N], accumulated in float as the library does.
@@ -103,4 +134,190 @@ TEST_F(QuantizationAlpakaTest, NativeFP8BatchedMatMulMatchesExactReference)
    auto input_d = ToDevice(input);
    SOFIE_FP8_BatchedMatMul::Session<Gpu> model("FP8_BatchedMatMul_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, expected.size(), input_d), expected, "native FP8 batched MatMul");
+}
+
+// ---- native E4M3 conv, elementwise and gather -----------------------------------------------------
+
+// Cast(x -> E4M3) feeding a Conv1D with an E4M3 weight (i * 3 % 7) - 3 and bias 0.25, kernel 3,
+// padding 1. The Cast rounds the off-grid inputs. Mirrors emit_fp8_conv.
+TEST_F(QuantizationAlpakaTest, NativeFP8ConvMatchesExactReference)
+{
+   constexpr Idx C = 4, L = 8, KW = 3;
+   const auto x = OffGridInput(C * L, 0.375f);
+   const auto xr = RoundedToE4M3(x);
+   auto x_d = ToDevice(x);
+
+   auto expectedFor = [&](Idx outChannels, Idx groupChannels) {
+      std::vector<float> y(outChannels * L);
+      const Idx outPerGroup = outChannels / (C / groupChannels);
+      for (Idx oc = 0; oc < outChannels; ++oc) {
+         const Idx group = oc / outPerGroup;
+         for (Idx p = 0; p < L; ++p) {
+            float acc = 0.0f;
+            for (Idx c = 0; c < groupChannels; ++c)
+               for (Idx k = 0; k < KW; ++k) {
+                  const long long q = static_cast<long long>(p + k) - 1;
+                  if (q < 0 || q >= static_cast<long long>(L))
+                     continue;
+                  const Idx wi = (oc * groupChannels + c) * KW + k;
+                  acc += xr[(group * groupChannels + c) * L + q] * static_cast<float>(static_cast<int>(wi * 3 % 7) - 3);
+               }
+            y[oc * L + p] = acc + 0.25f;
+         }
+      }
+      return y;
+   };
+
+   SOFIE_FP8_Conv::Session<Gpu> conv("FP8_Conv_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(conv, 8 * L, x_d), expectedFor(8, C), "native FP8 Conv");
+   SOFIE_FP8_DepthwiseConv::Session<Gpu> depthwise("FP8_DepthwiseConv_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(depthwise, C * L, x_d), expectedFor(C, 1), "native FP8 depthwise Conv");
+}
+
+// Cast(x -> E4M3) then Add / Mul with an E4M3 [1, 16] constant broadcast over rows, and Gather
+// from an E4M3 table. Mirrors emit_native_add, emit_native_mul and emit_fp8_gather.
+TEST_F(QuantizationAlpakaTest, NativeFP8ElementwiseAndGatherMatchExactReference)
+{
+   constexpr Idx rows = 8, cols = 16;
+   const auto x = OffGridInput(rows * cols, 0.625f);
+   const auto xr = RoundedToE4M3(x);
+   auto x_d = ToDevice(x);
+
+   std::vector<float> sum(x.size()), product(x.size());
+   for (Idx i = 0; i < x.size(); ++i) {
+      sum[i] = xr[i] + (static_cast<float>(i % cols % 7) - 3.0f);
+      product[i] = xr[i] * static_cast<float>(1 + i % cols % 3);
+   }
+   SOFIE_FP8_NativeElementwiseAdd::Session<Gpu> add("FP8_NativeElementwiseAdd_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(add, x.size(), x_d), sum, "native FP8 Add");
+   SOFIE_FP8_NativeElementwiseMul::Session<Gpu> mul("FP8_NativeElementwiseMul_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(mul, x.size(), x_d), product, "native FP8 Mul");
+
+   // Table [6, 4] of (i % 7) - 3; a negative index counts from the end.
+   const std::vector<std::int64_t> indices{4, 0, -1};
+   std::vector<float> gathered;
+   for (std::int64_t index : indices) {
+      const Idx row = static_cast<Idx>(index < 0 ? index + 6 : index);
+      for (Idx c = 0; c < 4; ++c)
+         gathered.push_back(static_cast<float>((row * 4 + c) % 7) - 3.0f);
+   }
+   auto indices_d = ToDevice(indices);
+   SOFIE_FP8_GatherTable::Session<Gpu> gather("FP8_GatherTable_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(gather, gathered.size(), indices_d), gathered, "native FP8 table Gather");
+}
+
+// ---- FP8 Q/DQ dense variants ------------------------------------------------------------------------
+// Exporter-shaped graphs on the shared 8 x 16 x 8 product: input scale 0.25, weight scale 0.125,
+// weight codes WValue. Mirrors the emit_fp8_qdq_* functions in QuantizedModelGenerator.py.
+
+namespace {
+constexpr Idx kQM = 8, kQK = 16, kQN = 8;
+constexpr float kQInScale = 0.25f, kQWScale = 0.125f;
+
+// X @ W with W[k, n] = WValue(k * N + n) * 0.125, no bias.
+std::vector<float> QdqProduct(const std::vector<float> &x)
+{
+   std::vector<float> y(kQM * kQN);
+   for (Idx m = 0; m < kQM; ++m)
+      for (Idx n = 0; n < kQN; ++n) {
+         float acc = 0.0f;
+         for (Idx k = 0; k < kQK; ++k)
+            acc += x[m * kQK + k] * (WValue(k * kQN + n) * kQWScale);
+         y[m * kQN + n] = acc;
+      }
+   return y;
+}
+
+// Q/DQ onto the E4M3 grid of `scale`.
+float FakeQuantE4M3(float value, float scale)
+{
+   return static_cast<float>(RoundToE4M3(value / scale)) * scale;
+}
+} // namespace
+
+// The output boundary variants: Clip(0, 4) or Relu absorbed with a trailing E4M3 pair, a Relu with
+// no boundary behind it, and the trailing pair alone, directly or behind a Transpose.
+TEST_F(QuantizationAlpakaTest, FP8QdqOutputVariantsMatchExactReference)
+{
+   const auto x = ScaledInput(kQM * kQK, kQInScale);
+   const auto product = QdqProduct(x);
+   const auto withBias = MatMulAdd(x, kQM, kQK, kQN, kQWScale);
+   auto x_d = ToDevice(x);
+   const Idx n = kQM * kQN;
+
+   std::vector<float> clipped(n), reluOut(n), reluFloat(n), fakeQuant(n), transposed(n);
+   for (Idx m = 0; m < kQM; ++m)
+      for (Idx c = 0; c < kQN; ++c) {
+         const Idx i = m * kQN + c;
+         clipped[i] = FakeQuantE4M3(std::clamp(product[i], 0.0f, 4.0f), kQInScale);
+         reluOut[i] = FakeQuantE4M3(std::max(product[i], 0.0f), kQInScale);
+         reluFloat[i] = std::max(product[i], 0.0f);
+         fakeQuant[i] = FakeQuantE4M3(withBias[i], kQInScale);
+         transposed[c * kQM + m] = fakeQuant[i];
+      }
+
+   SOFIE_FP8_QDQ_ClippedOutput::Session<Gpu> clip("FP8_QDQ_ClippedOutput_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(clip, n, x_d), clipped, "Clip absorbed with the E4M3 output pair");
+   SOFIE_FP8_QDQ_MatMulReluOut::Session<Gpu> relu("FP8_QDQ_MatMulReluOut_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(relu, n, x_d), reluOut, "Relu absorbed with the E4M3 output pair");
+   SOFIE_FP8_QDQ_MatMulReluFloat::Session<Gpu> reluF("FP8_QDQ_MatMulReluFloat_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(reluF, n, x_d), reluFloat, "Relu on a float output");
+   SOFIE_FP8_QDQ_FakeQuantOut::Session<Gpu> fq("FP8_QDQ_FakeQuantOut_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(fq, n, x_d), fakeQuant, "trailing E4M3 pair");
+   SOFIE_FP8_QDQ_TransposedFakeQuantOut::Session<Gpu> fqT("FP8_QDQ_TransposedFakeQuantOut_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(fqT, n, x_d), transposed, "trailing E4M3 pair behind a Transpose");
+}
+
+// The Gemm spelling: weight [N, K] with transB = 1 and a bias, with and without a Relu.
+TEST_F(QuantizationAlpakaTest, FP8QdqGemmMatchesExactReference)
+{
+   const auto x = ScaledInput(kQM * kQK, kQInScale);
+   std::vector<float> gemm(kQM * kQN), gemmRelu(kQM * kQN);
+   for (Idx m = 0; m < kQM; ++m)
+      for (Idx n = 0; n < kQN; ++n) {
+         float acc = 0.0f;
+         for (Idx k = 0; k < kQK; ++k)
+            acc += x[m * kQK + k] * (WValue(n * kQK + k) * kQWScale);
+         gemm[m * kQN + n] = acc + BiasValue(n);
+         gemmRelu[m * kQN + n] = std::max(gemm[m * kQN + n], 0.0f);
+      }
+   auto x_d = ToDevice(x);
+   SOFIE_FP8_QDQ_Gemm::Session<Gpu> plain("FP8_QDQ_Gemm_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(plain, gemm.size(), x_d), gemm, "FP8 Q/DQ Gemm");
+   SOFIE_FP8_QDQ_GemmRelu::Session<Gpu> relu("FP8_QDQ_GemmRelu_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(relu, gemmRelu.size(), x_d), gemmRelu, "FP8 Q/DQ Gemm + Relu");
+}
+
+// Two FP8 MatMuls with an interior E4M3 pair on unit scale: the first product is written as E4M3
+// codes (rounded: values reach 120, where the E4M3 step is 8), the second reads them. Weights are
+// in {-1, 0, 1}. Mirrors emit_fp8_qdq_chain.
+TEST_F(QuantizationAlpakaTest, FP8QdqChainedMatMulMatchesExactReference)
+{
+   constexpr Idx M = 8, K = 16;
+   std::vector<float> x(M * K);
+   for (Idx i = 0; i < x.size(); ++i)
+      x[i] = (static_cast<float>((i * 7 + 3) % 13) - 6.0f) * 1.25f;
+   const auto xr = RoundedToE4M3(x);
+   auto w1 = [](Idx i) { return static_cast<float>((i * 3 + 1) % 3) - 1.0f; };
+   auto w2 = [](Idx i) { return static_cast<float>((i * 5 + 2) % 3) - 1.0f; };
+
+   std::vector<float> hidden(M * K), y(M * K);
+   for (Idx m = 0; m < M; ++m)
+      for (Idx n = 0; n < K; ++n) {
+         float acc = 0.0f;
+         for (Idx k = 0; k < K; ++k)
+            acc += xr[m * K + k] * w1(k * K + n);
+         hidden[m * K + n] = static_cast<float>(RoundToE4M3(acc));
+      }
+   for (Idx m = 0; m < M; ++m)
+      for (Idx n = 0; n < K; ++n) {
+         float acc = 0.0f;
+         for (Idx k = 0; k < K; ++k)
+            acc += hidden[m * K + k] * w2(k * K + n);
+         y[m * K + n] = acc;
+      }
+
+   auto x_d = ToDevice(x);
+   SOFIE_FP8_QDQ_ChainedMatMul::Session<Gpu> model("FP8_QDQ_ChainedMatMul_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(model, y.size(), x_d), y, "two FP8 MatMuls through an E4M3 carrier");
 }

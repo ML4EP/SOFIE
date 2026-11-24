@@ -165,6 +165,76 @@ SOFIE_QUANT_CODEC_FN std::uint8_t EncodeE4M3Scaled(double value, double scale)
 }
 #endif // SOFIE_QUANT_CODEC_EncodeE4M3Scaled
 
+#ifndef SOFIE_QUANT_CODEC_DecodeFp16
+#define SOFIE_QUANT_CODEC_DecodeFp16
+// Decodes IEEE binary16 bits exactly: subnormals are mantissa * 2^-24, exponent 31 is inf / NaN.
+SOFIE_QUANT_CODEC_FN double DecodeFp16(std::uint16_t bits)
+{
+   const double sign = (bits & 0x8000u) ? -1.0 : 1.0;
+   const unsigned exponent = (bits >> 10) & 0x1Fu;
+   const unsigned mantissa = bits & 0x3FFu;
+   if (exponent == 0x1Fu)
+      return mantissa != 0 ? static_cast<double>(NAN) : sign * static_cast<double>(INFINITY);
+   if (exponent == 0)
+      return sign * static_cast<double>(mantissa) * (1.0 / 16777216.0);
+   double power = 1.0;
+   for (int e = 15; e < static_cast<int>(exponent); ++e)
+      power *= 2.0;
+   for (int e = static_cast<int>(exponent); e < 15; ++e)
+      power *= 0.5;
+   return sign * (1.0 + static_cast<double>(mantissa) / 1024.0) * power;
+}
+#endif // SOFIE_QUANT_CODEC_DecodeFp16
+
+#ifndef SOFIE_QUANT_CODEC_EncodeFp16
+#define SOFIE_QUANT_CODEC_EncodeFp16
+// Encodes to IEEE binary16 with round-to-nearest-even. Magnitudes from 65520 (halfway past the
+// largest finite 65504) overflow to infinity, as the ONNX Cast to FLOAT16 does; NaN encodes to
+// the canonical quiet NaN. An exact -0.0 encodes as +0; negative values that round to zero keep
+// their sign.
+SOFIE_QUANT_CODEC_FN std::uint16_t EncodeFp16(double value)
+{
+   if (value != value)
+      return 0x7E00u;
+   const std::uint16_t sign = value < 0.0 ? 0x8000u : 0x0000u;
+   const double magnitude = value < 0.0 ? -value : value;
+   if (magnitude >= 65520.0)
+      return static_cast<std::uint16_t>(sign | 0x7C00u);
+   if (magnitude < 1.0 / 16384.0) {
+      // Subnormal range, step 2^-24. A rounded mantissa of 1024 is exactly the smallest normal.
+      const auto mantissa = static_cast<unsigned>(RoundHalfEven(magnitude * 16777216.0));
+      return static_cast<std::uint16_t>(sign | mantissa);
+   }
+   // Normal range: finds e with 2^e <= magnitude < 2^(e+1), e in [-14, 15].
+   int exponent = 0;
+   double power = 1.0;
+   while (magnitude >= 2.0 * power) {
+      power *= 2.0;
+      ++exponent;
+   }
+   while (magnitude < power) {
+      power *= 0.5;
+      --exponent;
+   }
+   auto mantissa = static_cast<unsigned>(RoundHalfEven(magnitude / power * 1024.0));   // in [1024, 2048]
+   if (mantissa == 2048u) {
+      mantissa = 1024u;
+      ++exponent;
+   }
+   return static_cast<std::uint16_t>(sign | (static_cast<unsigned>(exponent + 15) << 10) | (mantissa - 1024u));
+}
+#endif // SOFIE_QUANT_CODEC_EncodeFp16
+
+#ifndef SOFIE_QUANT_CODEC_EncodeFp16Scaled
+#define SOFIE_QUANT_CODEC_EncodeFp16Scaled
+// Encodes onto a scaled fp16 grid: divides in double, rounds to float (the value a float tensor
+// holds, as an fp32-accumulating fp16 kernel produces), then rounds to fp16.
+SOFIE_QUANT_CODEC_FN std::uint16_t EncodeFp16Scaled(double value, double scale)
+{
+   return EncodeFp16(static_cast<double>(static_cast<float>(value / scale)));
+}
+#endif // SOFIE_QUANT_CODEC_EncodeFp16Scaled
+
 } // namespace QuantCodec
 } // namespace SOFIE
 

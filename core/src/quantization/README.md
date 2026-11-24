@@ -1,8 +1,8 @@
 # SOFIE quantization
 
 The quantization library (`SOFIE_quantization`) turns quantized ONNX graphs (ONNX
-`QuantizeLinear`/`DequantizeLinear`, QONNX `Quant`, and native `FLOAT8E4M3FN` tensors) into
-code that runs on integer and float8 codes where it can. It is one workflow: frontends bring
+`QuantizeLinear`/`DequantizeLinear`, QONNX `Quant`, and native `FLOAT8E4M3FN` / `FLOAT16`
+tensors) into code that runs on integer, float8 and fp16 codes where it can. It is one workflow: frontends bring
 every format to one canonical graph, per-operator handlers decide and lower, and a small pass
 manager runs them in order. Every BLAS call in the generated code goes through sofieBLAS.
 
@@ -40,7 +40,7 @@ RModelParser_ONNX::Parse
   builds parse-only Q/DQ / QONNX holders, installs QuantizationWorkflow
 
 RModel::Initialize
-  OnParsed ────── frontends ────────────── Q/DQ, QONNX, native FP8  →  QuantEncode / QuantDecode
+  OnParsed ────── frontends ────────────── Q/DQ, QONNX, native FP8 / FP16  →  QuantEncode / QuantDecode
                   batched MatMul operands ─ B re-laid as [.., N, K] (quantized models only)
   (operators initialize: specs resolve, constant boundaries fold to codes / floats)
   OnInitialized ─ Annotate ─────────────── every tensor gets a TensorQuantState
@@ -51,7 +51,7 @@ GenerateGPU_ALPAKA (Generate, the C++ generator, rejects quantized models here)
      Decide ──────── absorption, then form negotiation between producers and readers
      Lower ───────── handlers build or rewire operators; decliners are pinned to float
      Finalize ────── dead code; constants the lowering made obsolete; summary line
-  (RModel picks the weight file: binary when a weight holds int8 / uint8 / float8 codes)
+  (RModel picks the weight file: binary when a weight holds int8 / uint8 / float8 / fp16 codes)
   SupportCode ─── the summary line, and the QuantCodec functions the generated code calls,
                   copied from spec/RQuantization_Codec.hxx ahead of the model namespace
 ```
@@ -67,9 +67,17 @@ and `QuantDecode` (codes → float):
 
 - ONNX Q/DQ map one to one.
 - A QONNX `Quant` becomes `Decode(Encode(x))` through an explicit `<output>_codes` tensor.
-- A `Cast` to `FLOAT8E4M3FN` becomes an encode and a decode on the E4M3 grid with scale 1, and
-  an FP8 initializer read by an ordinary operator moves behind a decode (`<name>_codes`). FP8
-  initializers read by a Q/DQ or QONNX boundary are left alone: they are that boundary's codes.
+- A `Cast` to `FLOAT8E4M3FN` or `FLOAT16` becomes an encode and a decode on the E4M3 / fp16
+  grid with scale 1, and an FP8 / FP16 initializer read by an ordinary operator moves behind a
+  decode (`<name>_codes`). FP8 initializers read by a Q/DQ or QONNX boundary are left alone: they
+  are that boundary's codes.
+- FP16 follows ONNX exactly: every FLOAT16 result is rounded to fp16. The ONNX parser (with
+  quantization enabled) records FLOAT16 tensors as float for the operator parsers and, before
+  parsing, renames each FLOAT16 output `y` of a computing node to `y_sofie_fp32` and adds
+  `Cast(y_sofie_fp32 -> y, to=FLOAT16)`; nodes whose result is one of their fp16 inputs' values
+  (Reshape, Transpose, Gather, Relu, Max, Clip, ...) get none. Each such Cast becomes a snap pair
+  that the producing kernel absorbs into its store, so a MatMul followed by an Add rounds twice,
+  as ONNX Runtime does. FP16 accumulates in float. Q/DQ scales given as FLOAT16 are decoded.
 
 Both canonical operators generate Alpaka code, so any boundary no handler absorbs still runs
 on every Alpaka backend. Graph inputs and outputs keep the type the ONNX graph
@@ -125,16 +133,17 @@ Registered handlers (`handlers/RQuantization_HandlerRegistry.cxx`):
 
 What each arithmetic family lowers:
 
-- **Dense linear** (GEMM families `Int8`, `E4M3`): signed int8 per-tensor input (any zero point; a non-zero one needs a
+- **Dense linear** (GEMM families `Int8`, `E4M3`, `Fp16`): signed int8 per-tensor input (any zero point; a non-zero one needs a
   constant weight for the column sums), symmetric int8 weight per tensor or per output
-  channel; or E4M3 input and weight. Any K and N lower: the vendor kernels need K and N
-  aligned to 4 (K to 16 for float8), and sofieBLAS runs other shapes on its native kernels,
+  channel; or E4M3 input and weight; or fp16 input and weight (`matmulFp16Fp32`, float
+  accumulator plus the SOFIE epilogue). Any K and N lower: the vendor kernels need K and N
+  aligned to 4 (K to 16 for float8, 8 for fp16 tensor cores), and sofieBLAS runs other shapes on its native kernels,
   which are far slower (the SOFIE trace notes such a layer).
   Batched MatMul with a runtime right operand needs it transposed to [N, K] first (the
   canonicalisation in `RModel` does that). Plain symmetric int8 outputs are written by one
   fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`);
   everything else runs the int32 / float accumulator through a SOFIE epilogue kernel.
-- **Conv**: signed int8 or E4M3 input and weight. im2col into code columns plus a
+- **Conv**: signed int8, E4M3 or fp16 input and weight. im2col into code columns plus a
   strided-batched sofieBLAS matmul when the weight is symmetric, the conv is not depthwise and
   the column buffer stays under 256 MiB; a direct SOFIE kernel otherwise. The choice is made at
   code generation. The window is padded to the vendor alignment so the fast kernels stay usable.
@@ -209,6 +218,8 @@ sofieBLAS still lacks, and what SOFIE does meanwhile (this table is the record):
 | fp8 matmul with a float bias (it takes BF16) | SOFIE epilogue kernel adds the float bias |
 | int8 / fp8 convolution (implicit GEMM) | SOFIE im2col + strided-batched matmul, or a direct kernel |
 | per-call workspace query | the fixed 32 MiB sofieBLAS workspace is not accounted for |
+| strided-batched fp16 matmul | one `matmulFp16Fp32` call per batch entry (a host loop) |
+| native fallback for the fp16 calls (they throw when the vendor library has no algorithm) | none yet; every shape tested so far runs on cuBLASLt |
 
 The vendor kernels need aligned shapes and (for float8) the TN layout; sofieBLAS now moves
 anything else to its native path itself, so SOFIE no longer keeps misaligned layers in float.
@@ -223,8 +234,12 @@ E4M3FN.
   rewires) and registers aliases, so a second `Generate` call sees a rewritten graph.
 - Per-channel axis default: an absent ONNX `axis` is treated as "last dimension", not the ONNX
   default of 1.
-- Only FLOAT8E4M3FN has a codec; FLOAT8E5M2 boundaries are rejected. FP8 graph inputs are
-  rejected (feed float and `Cast`).
+- Only FLOAT8E4M3FN and FLOAT16 have a codec among the low-precision floats; FLOAT8E5M2
+  boundaries and BFLOAT16 are rejected. FP8 / FP16 graph inputs are rejected (feed float and
+  `Cast`); a FLOAT16 graph output is delivered as float (its decoded fp16 values).
+- An exact `-0.0` encodes as fp16 / E4M3 `+0`.
+- Operators decode FP16 inputs through a separate decode kernel; only E4M3 is decoded at the
+  load inside Softmax / BasicBinary.
 - Per-channel boundaries left as kernels support up to 256 channels (kernel parameter size).
 - Quantization is supported by the Alpaka generator only (`RModel::GenerateGPU_ALPAKA`). The plain
   C++ generator (`RModel::Generate`) refuses a quantized model with an error instead of emitting

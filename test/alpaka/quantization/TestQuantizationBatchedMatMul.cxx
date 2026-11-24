@@ -8,6 +8,7 @@
 #include "ONNX_QDQ_BatchedMatMul_NarrowClip_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_BatchedMatMul_TransposedOutput_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_AttentionChain_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_AttentionSoftmax_FromONNX_GPU_ALPAKA.hxx"
 
 namespace {
 
@@ -175,4 +176,67 @@ TEST_F(QuantizationAlpakaTest, QdqAttentionChainMatchesExactReference)
    SOFIE_ONNX_QDQ_AttentionChain::Session<Gpu> model("ONNX_QDQ_AttentionChain_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, expected.size(), input_d), expected,
                "attention scores (codes permuted into the score MatMul)");
+}
+
+// The exporter-shaped attention block: Q/K projections (Gemm + bias), Clip + Q/DQ on the
+// activation grid, head Reshape / Transpose with Q/DQ pairs between, the score MatMul clipped
+// onto its grid, then a float Softmax. The scores are exact; the Softmax is compared with a
+// relative tolerance (one score code moves p by ~1e-3 relative). Mirrors
+// emit_onnx_qdq_attentionsoftmax in QuantizedModelGenerator.py.
+TEST_F(QuantizationAlpakaTest, QdqAttentionSoftmaxMatchesReference)
+{
+   constexpr Idx kBatch = 8, kSeq = 64, kModel = 128, kHeads = 4, kHeadDim = 32;
+   constexpr Idx kM = kBatch * kSeq;
+   constexpr double kAct = 0x1p-7, kWeight = 0x1p-8, kScore = 0x1p-10;
+
+   std::vector<float> input(kM * kModel);
+   std::vector<int> inputCodes(input.size());
+   for (std::size_t i = 0; i < input.size(); ++i) {
+      input[i] = static_cast<float>((static_cast<int>(i * 13 + 5) % 65) - 32) * static_cast<float>(kAct);
+      inputCodes[i] = EncodeInt8(input[i], kAct);
+   }
+
+   // Gemm(x[512,128], W[128,128]) + bias, clipped to [-1, 127/128] (the int8 range) and encoded.
+   auto project = [&](int weightOffset, int biasMod, double biasOffset) {
+      std::vector<int> codes(kM * kModel);
+      for (std::size_t m = 0; m < kM; ++m)
+         for (std::size_t n = 0; n < kModel; ++n) {
+            std::int64_t acc = 0;
+            for (std::size_t k = 0; k < kModel; ++k)
+               acc += static_cast<std::int64_t>(inputCodes[m * kModel + k]) *
+                      (static_cast<int>(((k * kModel + n) * 2 + weightOffset) % 15) - 7);
+            const double bias = (static_cast<double>(n % biasMod) - biasOffset) * 0x1p-13;
+            codes[m * kModel + n] = EncodeInt8(static_cast<double>(acc) * kAct * kWeight + bias, kAct);
+         }
+      return codes;
+   };
+   const auto qCodes = project(0, 5, 2.0);
+   const auto kCodes = project(5, 7, 3.0);
+
+   // q heads are [B, T, H, Dh] -> [B, H, T, Dh]; k heads -> [B, H, Dh, T]; scores [B, H, T, T].
+   auto at = [&](const std::vector<int> &codes, std::size_t b, std::size_t t, std::size_t h, std::size_t d) {
+      return codes[((b * kSeq + t) * kHeads + h) * kHeadDim + d];
+   };
+   std::vector<float> expected(kBatch * kHeads * kSeq * kSeq);
+   std::vector<double> row(kSeq);
+   for (std::size_t b = 0; b < kBatch; ++b)
+      for (std::size_t h = 0; h < kHeads; ++h)
+         for (std::size_t i = 0; i < kSeq; ++i) {
+            double rowMax = -1e300, sum = 0.0;
+            for (std::size_t j = 0; j < kSeq; ++j) {
+               std::int64_t acc = 0;
+               for (std::size_t d = 0; d < kHeadDim; ++d)
+                  acc += static_cast<std::int64_t>(at(qCodes, b, i, h, d)) * at(kCodes, b, j, h, d);
+               row[j] = FakeQuantInt8(static_cast<double>(acc) * kAct * kAct, kScore);
+               rowMax = std::max(rowMax, row[j]);
+            }
+            for (std::size_t j = 0; j < kSeq; ++j)
+               sum += (row[j] = std::exp(row[j] - rowMax));
+            for (std::size_t j = 0; j < kSeq; ++j)
+               expected[((b * kHeads + h) * kSeq + i) * kSeq + j] = static_cast<float>(row[j] / sum);
+         }
+
+   auto input_d = ToDevice(input);
+   SOFIE_ONNX_QDQ_AttentionSoftmax::Session<Gpu> model("ONNX_QDQ_AttentionSoftmax_FromONNX_GPU_ALPAKA.dat");
+   ExpectClose(Infer<float>(model, expected.size(), input_d), expected, 1e-5, "attention probabilities");
 }
