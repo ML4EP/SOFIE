@@ -1,10 +1,13 @@
 #include "TestAlpakaCommon.h"
 
+#include <cmath>
+
 #include "BatchNorm_FromONNX_GPU_ALPAKA.hxx"
 #include "BatchNormRelu_FromONNX_GPU_ALPAKA.hxx"
 #include "LayerNorm_FromONNX_GPU_ALPAKA.hxx"
 #include "LayerNormScaleBias_FromONNX_GPU_ALPAKA.hxx"
 #include "LayerNorm3D_FromONNX_GPU_ALPAKA.hxx"
+#include "LayerNormWide_FromONNX_GPU_ALPAKA.hxx"
 #include "Softmax1d_FromONNX_GPU_ALPAKA.hxx"
 #include "Softmax4d_FromONNX_GPU_ALPAKA.hxx"
 #include "input_models/references/Softmax1d.ref.hxx"
@@ -225,6 +228,53 @@ TEST_F(SofieAlpakaTest, LayerNorm3D)
         EXPECT_LE(std::abs(res_ptr[i]      - exp0[i]), TOLERANCE) << "row0 i=" << i;
     for (size_t i = 0; i < 12; ++i)
         EXPECT_LE(std::abs(res_ptr[12 + i] - exp1[i]), TOLERANCE) << "row1 i=" << i;
+}
+
+// Rows of 1000 elements: several elements per thread and a partial last pass in the block-per-row
+// kernel. Scale [1, 200] varies along the last normalized dim, bias [5, 1] along the first.
+TEST_F(SofieAlpakaTest, LayerNormWide)
+{
+    constexpr std::size_t rows = 3, dim1 = 5, dim2 = 200, rowLength = dim1 * dim2;
+    constexpr float TOLERANCE = 1e-4f;
+
+    std::vector<float> input(rows * rowLength);
+    for (std::size_t i = 0; i < input.size(); ++i)
+        input[i] = 3.f * std::sin(0.37f * static_cast<float>(i)) + static_cast<float>(i % 7) + static_cast<float>(i / rowLength);
+
+    auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{input.size()}));
+    std::copy(input.begin(), input.end(), alpaka::getPtrNative(input_h));
+    auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{input.size()}));
+    alpaka::memcpy(queue, input_d, input_h);
+    alpaka::wait(queue);
+
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{input.size()}));
+    {
+        SOFIE_LayerNormWide::Session<alpaka::TagGpuCudaRt> session("LayerNormWide_FromONNX_GPU_ALPAKA.dat");
+        auto result = session.infer(input_d);
+        alpaka::wait(queue);
+        cudaDeviceSynchronize();
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+    const float *res_ptr = alpaka::getPtrNative(result_h);
+
+    for (std::size_t r = 0; r < rows; ++r) {
+        const float *x = input.data() + r * rowLength;
+        double mean = 0.0;
+        for (std::size_t k = 0; k < rowLength; ++k)
+            mean += x[k];
+        mean /= rowLength;
+        double var = 0.0;
+        for (std::size_t k = 0; k < rowLength; ++k)
+            var += (x[k] - mean) * (x[k] - mean);
+        const double invStd = 1.0 / std::sqrt(var / rowLength + 1e-5);
+        for (std::size_t k = 0; k < rowLength; ++k) {
+            const double scale = 0.5 + 0.01 * static_cast<double>(k % dim2);
+            const double bias = 0.1 * static_cast<double>(k / dim2) - 0.2;
+            const double expected = scale * invStd * (x[k] - mean) + bias;
+            ASSERT_NEAR(res_ptr[r * rowLength + k], expected, TOLERANCE) << "row " << r << " k=" << k;
+        }
+    }
 }
 
 

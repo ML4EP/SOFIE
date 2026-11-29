@@ -2199,9 +2199,6 @@ void RModel::HeadInitializedTensors(std::string name, int n_print) {
 
 void RModel::OutputGenerated(std::string filename, bool append) {
 
-    // The Session's default weight file is the model name, fixed at generation; the weights are
-    // written next to the header (X.hxx -> X.dat / X.bin / X.root). Point the default at that
-    // file, so a Session constructed without a file name finds the weights it was generated with.
     if (fUseWeightFile && !filename.empty() && filename.find(".hxx") != std::string::npos) {
         std::string weights = filename;
         const size_t pos = weights.find(".hxx");

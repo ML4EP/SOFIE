@@ -67,6 +67,96 @@ private:
              ExactDoubleLiteral(fInputGrid->scale) + ")";
    }
 
+   // Launch shape of the block-per-row kernel: `threads` per row, each owning
+   // `perThread` elements of the row in registers.
+   struct BlockPlan {
+      std::size_t threads;
+      std::size_t perThread;
+   };
+   // Threads per row stay within [64, 256] so that a block holds whole warps on every backend
+   // (CUDA 32, AMD 64), aiming at about 8 elements per thread; rows needing more than 32
+   // registers per thread, or of runtime length, use the one-thread-per-row kernel.
+   static constexpr std::size_t kBlockMinThreads = 64;
+   static constexpr std::size_t kBlockMaxThreads = 256;
+   static constexpr std::size_t kTargetPerThread = 8;
+   static constexpr std::size_t kMaxPerThread = 32;
+   std::optional<BlockPlan> BlockPerRowPlan() const
+   {
+      std::size_t length = 0;
+      try {
+         length = std::stoul(fNormalizedLength);
+      } catch (...) {
+         return std::nullopt;
+      }
+      if (length == 0)
+         return std::nullopt;
+      std::size_t threads = kBlockMinThreads;
+      while (threads < kBlockMaxThreads && threads * kTargetPerThread < length)
+         threads <<= 1;
+      const std::size_t perThread = (length + threads - 1) / threads;
+      if (perThread > kMaxPerThread)
+         return std::nullopt;
+      return BlockPlan{threads, perThread};
+   }
+
+   // Statements summing `var` over the block, leaving the total in
+   // `var` on every thread: a butterfly within each warp, then one shared slot per warp. The
+   // warp size is read at run time; a single-thread warp (CPU backends) skips the shuffles.
+   static std::string BlockSum(const std::string &var, std::size_t threads, const std::string &indent)
+   {
+      const std::string n = std::to_string(threads) + "u";
+      std::string out;
+      out += indent + "for (std::size_t lanes = warpSize / 2; lanes > 0; lanes >>= 1)\n";
+      out += indent + "   " + var + " += alpaka::warp::shfl_xor(acc, " + var + ", static_cast<std::int32_t>(lanes));\n";
+      out += indent + "if (tid % warpSize == 0u) shmem[tid / warpSize] = " + var + ";\n";
+      out += indent + "alpaka::syncBlockThreads(acc);\n";
+      out += indent + var + " = static_cast<T>(0);\n";
+      out += indent + "for (std::size_t w = 0; w < " + n + " / warpSize; ++w) " + var + " += shmem[w];\n";
+      // Every thread has read the slots before the next reduction overwrites them.
+      out += indent + "alpaka::syncBlockThreads(acc);\n";
+      return out;
+   }
+
+   // Returns the offset of normalized element `k` into a scale or bias of shape `shape`
+   // (broadcast with 1s), as an expression; `k` indexes the row's elements in order.
+   std::string NormalizedOffset(const std::vector<Dim> &shape, const std::string &k) const
+   {
+      const auto strides = UTILITY::ComputeStrideFromShape(shape);
+      const auto inner = UTILITY::ComputeStrideFromShape(fNormalizedShape);
+      std::string offset;
+      for (std::size_t j = fAxis; j < fSize; ++j) {
+         if (shape[j].dim == 1)
+            continue;
+         // Coordinate along normalized dim j: (k / innerStride) % extent, dropping the division
+         // for the last dim and the modulo for the first (k is below the row length).
+         const std::size_t ji = j - fAxis;
+         std::string coordinate = k;
+         if (inner[ji].dim != 1)
+            coordinate = "(" + coordinate + " / " + inner[ji].GetVal() + "u)";
+         if (ji > 0)
+            coordinate = "(" + coordinate + " % " + fNormalizedShape[ji].GetVal() + "u)";
+         if (!offset.empty())
+            offset += " + ";
+         offset += coordinate + " * " + strides[j].GetVal() + "u";
+      }
+      return offset.empty() ? "0u" : offset;
+   }
+
+   // Returns the offset of the row's first scale or bias element, from the axis coordinates.
+   std::string RowOffset(const std::vector<Dim> &shape) const
+   {
+      const auto strides = UTILITY::ComputeStrideFromShape(shape);
+      std::string offset;
+      for (std::size_t i = 0; i < fAxis; ++i) {
+         if (shape[i].dim == 1)
+            continue;
+         if (!offset.empty())
+            offset += " + ";
+         offset += "axis_" + std::to_string(i) + " * " + strides[i].GetVal() + "u";
+      }
+      return offset.empty() ? "0u" : offset;
+   }
+
 public:
    ROperator_LayerNormalization() {}
 
@@ -377,20 +467,9 @@ public:
       if (fShapeX.empty())
          throw std::runtime_error("TMVA::SOFIE LayerNormalization called to Generate without being initialized first");
 
-      // Static normalizedLength <= 1024 runs one block per row with shared-memory tree
-      // reductions; dynamic shapes or longer rows use the serial one-thread-per-row kernel.
-      size_t normLenVal = 0;
-      bool canParallel = false;
-      try {
-         normLenVal = std::stoul(fNormalizedLength);
-         canParallel = (normLenVal > 0 && normLenVal <= 1024);
-      } catch (...) {}
-
-      // Compute blockSize = next power-of-2 >= normLenVal
-      size_t blockSize = 1;
-      if (canParallel) {
-         while (blockSize < normLenVal) blockSize <<= 1;
-      }
+      // A static row of up to kBlockMaxThreads * kMaxPerThread elements runs one block per
+      // row (BlockPerRowPlan); dynamic shapes or longer rows use the one-thread-per-row kernel.
+      const auto plan = BlockPerRowPlan();
 
       // axesLength = product of fShapeX[0..axis), normalizedLength = product of
       // fShapeX[axis..size); a row is one axes element spanning the normalized dims.
@@ -427,175 +506,84 @@ public:
       op += SP + SP + SP + "TOut* __restrict__ Y,\n";
       op += SP + SP + SP + "std::size_t const axesLength) const {\n\n";
 
-      if (canParallel) {
-         // Parallel path: one block per row, one thread per normalized element; two
-         // shared-memory tree reductions compute mean then variance.
-         std::string bs = std::to_string(blockSize);
-         std::string nl = fNormalizedLength; // e.g. "64"
-         std::string eps = std::to_string(fAttrEpsilon);
+      if (plan) {
+         // One block per row. Each thread keeps elements k = tid + j * threads of its row in
+         // registers (coalesced loads), so X is read once; mean and variance are two passes
+         // over the registers, each a warp-shuffle block sum.
+         const std::string I3 = SP + SP + SP;
+         const std::string I4 = I3 + SP;
+         const std::string threads = std::to_string(plan->threads) + "u";
+         const std::string perThread = std::to_string(plan->perThread);
+         const std::string length = fNormalizedLength + "u";
 
-         op += SP + SP + SP + "// Block-parallel LayerNorm: one block per row, "
-               + bs + " threads per block, " + nl + " active.\n";
-         op += SP + SP + SP + "auto& shmem = alpaka::declareSharedVar<T[" + bs + "], __COUNTER__>(acc);\n";
-         op += SP + SP + SP + "auto const row = alpaka::getIdx<alpaka::Grid, alpaka::Blocks>(acc)[0];\n";
-         op += SP + SP + SP + "auto const tid = alpaka::getIdx<alpaka::Block, alpaka::Threads>(acc)[0];\n";
-         op += SP + SP + SP + "if (row >= axesLength) return;\n\n";
-
-         // --- Decompose row into axis-dim coordinates (same logic as serial path) ---
-         if (fAxis > 0) {
-            for (size_t i = 0; i < fAxis; ++i) {
-               op += SP + SP + SP + "std::size_t const axis_" + std::to_string(i)
-                  + " = (row / " + axesStrides[i].GetVal() + "u) % "
-                  + inputShape[i] + "u;\n";
-            }
-            op += "\n";
+         op += I3 + "// " + std::to_string(plan->threads) + " threads per row, " + perThread +
+               " element(s) per thread.\n";
+         op += I3 + "auto& shmem = alpaka::declareSharedVar<T[" + std::to_string(plan->threads) +
+               "], __COUNTER__>(acc);\n";
+         // row is a block index: the whole block returns together, so no barrier is skipped.
+         op += I3 + "auto const row = alpaka::getIdx<alpaka::Grid, alpaka::Blocks>(acc)[0];\n";
+         op += I3 + "auto const tid = alpaka::getIdx<alpaka::Block, alpaka::Threads>(acc)[0];\n";
+         op += I3 + "if (row >= axesLength) return;\n";
+         op += I3 + "auto const warpSize = static_cast<std::size_t>(alpaka::warp::getSize(acc));\n";
+         // Axis coordinates, only those a scale or bias varying across rows reads (RowOffset).
+         for (std::size_t i = 0; i < fAxis; ++i) {
+            if (fShapeScale[i].dim == 1 && (fNB.empty() || fShapeB[i].dim == 1))
+               continue;
+            op += I3 + "std::size_t const axis_" + std::to_string(i) + " = (row / " + axesStrides[i].GetVal() +
+                  "u) % " + inputShape[i] + "u;\n";
          }
+         // The normalized dims are the trailing ones, so a row is contiguous in X and Y.
+         op += I3 + "std::size_t const base = row * " + length + ";\n\n";
 
-         // Base input offset for this row
-         op += SP + SP + SP + "std::size_t const row_base =\n";
-         if (fAxis == 0) {
-            op += SP + SP + SP + SP + "0u;\n\n";
-         } else {
-            for (size_t i = 0; i < fAxis; ++i) {
-               op += SP + SP + SP + SP + "axis_" + std::to_string(i)
-                  + " * " + strides[i].GetVal() + "u";
-               op += (i + 1 < fAxis) ? " +\n" : ";\n\n";
-            }
-         }
+         op += I3 + "T vals[" + perThread + "];\n";
+         op += I3 + "T sum = static_cast<T>(0);\n";
+         op += I3 + "#pragma unroll\n";
+         op += I3 + "for (std::size_t j = 0; j < " + perThread + "; ++j) {\n";
+         op += I4 + "std::size_t const k = tid + j * " + threads + ";\n";
+         op += I4 + "vals[j] = k < " + length + " ? " + LoadX("base + k") + " : static_cast<T>(0);\n";
+         op += I4 + "sum += vals[j];\n";
+         op += I3 + "}\n";
+         op += BlockSum("sum", plan->threads, I3);
+         op += I3 + "T const mean = sum / static_cast<T>(" + fNormalizedLength + ");\n\n";
 
-         // Maps thread id to a normalized-dims offset via the code-gen-time inner strides:
-         // norm_offset = sum_j (tid / normInnerStride[j]) % dim[j] * stride[j].
-
-         // Build the norm-dim strides (strides within the flattened normalised space)
-         auto normShape = fNormalizedShape;  // dims [fAxis .. fSize-1]
-         auto normInner = UTILITY::ComputeStrideFromShape(normShape);
-
-         op += SP + SP + SP + "bool const in_range = (tid < " + nl + "u);\n";
-         op += SP + SP + SP + "std::size_t norm_offset = 0u;\n";
-         op += SP + SP + SP + "std::size_t s_norm_offset = 0u;\n";
-         if (!fNB.empty())
-            op += SP + SP + SP + "std::size_t b_norm_offset = 0u;\n";
-         op += SP + SP + SP + "if (in_range) {\n";
-
-         if (fSize - fAxis == 1) {
-            // Single normalised dim — simplest case
-            op += SP + SP + SP + SP + "norm_offset = tid * " + strides[fAxis].GetVal() + "u;\n";
-            if (fShapeScale[fAxis].dim != 1)
-               op += SP + SP + SP + SP + "s_norm_offset = tid * " + scaleStrides[fAxis].GetVal() + "u;\n";
-            if (!fNB.empty() && fShapeB[fAxis].dim != 1)
-               op += SP + SP + SP + SP + "b_norm_offset = tid * " + biasStrides[fAxis].GetVal() + "u;\n";
-         } else {
-            // Multi-dim normalised space
-            op += SP + SP + SP + SP + "std::size_t norm_rem = tid;\n";
-            for (size_t j = fAxis; j < fSize; ++j) {
-               size_t ji = j - fAxis;
-               op += SP + SP + SP + SP + "{ std::size_t nj = norm_rem / " + normInner[ji].GetVal() + "u;"
-                  + " norm_rem %= " + normInner[ji].GetVal() + "u;"
-                  + " norm_offset += nj * " + strides[j].GetVal() + "u;";
-               if (fShapeScale[j].dim != 1)
-                  op += " s_norm_offset += nj * " + scaleStrides[j].GetVal() + "u;";
-               if (!fNB.empty() && fShapeB[j].dim != 1)
-                  op += " b_norm_offset += nj * " + biasStrides[j].GetVal() + "u;";
-               op += " }\n";
-            }
-         }
-         op += SP + SP + SP + "}\n\n";
-
-         op += SP + SP + SP + "std::size_t const norm_idx = row_base + norm_offset;\n";
-         op += SP + SP + SP + "T const val = in_range ? " + LoadX("norm_idx") + " : static_cast<T>(0);\n\n";
-
-         // --- Pass 1: parallel mean ---
-         op += SP + SP + SP + "// Pass 1: compute mean via shared-memory tree reduction\n";
-         op += SP + SP + SP + "shmem[tid] = val;\n";
-         op += SP + SP + SP + "alpaka::syncBlockThreads(acc);\n";
-         size_t half = blockSize / 2;
-         while (half > 0) {
-            op += SP + SP + SP + "if (tid < " + std::to_string(half) + "u) shmem[tid] += shmem[tid + " + std::to_string(half) + "u];\n";
-            op += SP + SP + SP + "alpaka::syncBlockThreads(acc);\n";
-            half >>= 1;
-         }
-         op += SP + SP + SP + "T const mean = shmem[0] / static_cast<T>(" + nl + ");\n";
-         op += SP + SP + SP + "alpaka::syncBlockThreads(acc);\n\n";
-
-         // --- Pass 2: parallel variance ---
-         op += SP + SP + SP + "// Pass 2: compute variance\n";
-         op += SP + SP + SP + "T const diff = val - mean;\n";
-         op += SP + SP + SP + "shmem[tid] = in_range ? diff * diff : static_cast<T>(0);\n";
-         op += SP + SP + SP + "alpaka::syncBlockThreads(acc);\n";
-         half = blockSize / 2;
-         while (half > 0) {
-            op += SP + SP + SP + "if (tid < " + std::to_string(half) + "u) shmem[tid] += shmem[tid + " + std::to_string(half) + "u];\n";
-            op += SP + SP + SP + "alpaka::syncBlockThreads(acc);\n";
-            half >>= 1;
-         }
-         op += SP + SP + SP + "T const invStdDev = static_cast<T>(1) / sqrt(acc,"
-               " shmem[0] / static_cast<T>(" + nl + ") + static_cast<T>(" + eps + "));\n\n";
-
-         // Save mean/invstd if requested
+         op += I3 + "T sq = static_cast<T>(0);\n";
+         op += I3 + "#pragma unroll\n";
+         op += I3 + "for (std::size_t j = 0; j < " + perThread + "; ++j) {\n";
+         op += I4 + "T const d = vals[j] - mean;\n";
+         op += I4 + "if (tid + j * " + threads + " < " + length + ") sq += d * d;\n";
+         op += I3 + "}\n";
+         op += BlockSum("sq", plan->threads, I3);
+         op += I3 + "T const invStdDev = static_cast<T>(1) / sqrt(acc, sq / static_cast<T>(" + fNormalizedLength +
+               ") + static_cast<T>(" + std::to_string(fAttrEpsilon) + "));\n";
          if (!fNMean.empty())
-            op += SP + SP + SP + "if (tid == 0u) out_mean[row] = mean;\n";
+            op += I3 + "if (tid == 0u) out_mean[row] = mean;\n";
          if (!fNInvStdDev.empty())
-            op += SP + SP + SP + "if (tid == 0u) out_invstd[row] = invStdDev;\n";
+            op += I3 + "if (tid == 0u) out_invstd[row] = invStdDev;\n";
          op += "\n";
 
-         // --- Pass 3: normalise, scale, bias ---
-         op += SP + SP + SP + "// Pass 3: normalize + scale + bias\n";
-         op += SP + SP + SP + "if (in_range) {\n";
-
-         // scale base (axis contribution)
-         op += SP + SP + SP + SP + "std::size_t const scale_base =\n";
-         {
-            bool any = false;
-            for (size_t i = 0; i < fAxis; ++i) {
-               if (fShapeScale[i].dim != 1) {
-                  op += SP + SP + SP + SP + SP + "axis_" + std::to_string(i)
-                     + " * " + scaleStrides[i].GetVal() + "u";
-                  if (any) op += " +\n";
-                  any = true;
-               }
-            }
-            if (!any) op += SP + SP + SP + SP + SP + "0u";
-            op += ";\n";
-         }
-         op += SP + SP + SP + SP + "T out_val = scale[scale_base + s_norm_offset] * invStdDev * (val - mean);\n";
-
-         if (!fNB.empty()) {
-            op += SP + SP + SP + SP + "std::size_t const bias_base =\n";
-            bool any = false;
-            for (size_t i = 0; i < fAxis; ++i) {
-               if (fShapeB[i].dim != 1) {
-                  op += SP + SP + SP + SP + SP + "axis_" + std::to_string(i)
-                     + " * " + biasStrides[i].GetVal() + "u";
-                  if (any) op += " +\n";
-                  any = true;
-               }
-            }
-            if (!any) op += SP + SP + SP + SP + SP + "0u";
-            op += ";\n";
-            op += SP + SP + SP + SP + "out_val += bias[bias_base + b_norm_offset];\n";
-         }
-
-         // Distinguishes "this path did not run" from a stale linked body; off unless
-         // SOFIE_LAYERNORM_TRACE is set.
-         if (std::getenv("SOFIE_LAYERNORM_TRACE")) {
-            std::fprintf(stderr, "[LN-TRACE] %s parallel-path epilogue, grid=%s\n", kname.c_str(),
-                         fFakeQuantGrid ? "SET" : "unset");
-         }
-
+         op += I3 + "std::size_t const scale_base = " + RowOffset(fShapeScale) + ";\n";
+         if (!fNB.empty())
+            op += I3 + "std::size_t const bias_base = " + RowOffset(fShapeB) + ";\n";
+         op += I3 + "#pragma unroll\n";
+         op += I3 + "for (std::size_t j = 0; j < " + perThread + "; ++j) {\n";
+         op += I4 + "std::size_t const k = tid + j * " + threads + ";\n";
+         op += I4 + "if (k >= " + length + ") continue;\n";
+         op += I4 + "T out_val = scale[scale_base + " + NormalizedOffset(fShapeScale, "k") +
+               "] * invStdDev * (vals[j] - mean);\n";
+         if (!fNB.empty())
+            op += I4 + "out_val += bias[bias_base + " + NormalizedOffset(fShapeB, "k") + "];\n";
          if (fCarrierGrid) {
-            op += EncodeToGridStatements("Y[norm_idx]", "out_val", *fCarrierGrid,
-                                         SP + SP + SP + SP);
+            op += EncodeToGridStatements("Y[base + k]", "out_val", *fCarrierGrid, I4);
          } else if (fFakeQuantGrid) {
-            op += FakeQuantRoundTripStatements("out_snapped", "out_val", *fFakeQuantGrid,
-                                               SP + SP + SP + SP);
-            op += SP + SP + SP + SP + "Y[norm_idx] = static_cast<T>(out_snapped);\n";
+            op += FakeQuantRoundTripStatements("out_snapped", "out_val", *fFakeQuantGrid, I4);
+            op += I4 + "Y[base + k] = static_cast<T>(out_snapped);\n";
          } else {
-            op += SP + SP + SP + SP + "Y[norm_idx] = out_val;\n";
+            op += I4 + "Y[base + k] = out_val;\n";
          }
-         op += SP + SP + SP + "}\n";  // end in_range
+         op += I3 + "}\n";
 
       } else {
-         // Serial path (dynamic shapes or normalizedLength > 1024): one thread per row,
+         // Serial path (dynamic shapes or rows too long for BlockPerRowPlan): one thread per row,
          // explicit loops over the normalized dims.
          op += SP + SP + SP + "auto const global_thread_idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
          op += SP + SP + SP + "if (global_thread_idx >= axesLength) return;\n";
@@ -743,13 +731,7 @@ public:
       std::string axesLengthStr = fAxesLength;
       std::string kname = "layerNormKernel_" + opName;
 
-      // Determine parallel vs serial (same logic as kernel generation)
-      size_t normLenVal2 = 0;
-      bool canParallel2 = false;
-      try { normLenVal2 = std::stoul(fNormalizedLength); canParallel2 = (normLenVal2 > 0 && normLenVal2 <= 1024); }
-      catch (...) {}
-      size_t blockSize2 = 1;
-      if (canParallel2) { while (blockSize2 < normLenVal2) blockSize2 <<= 1; }
+      const auto plan = BlockPerRowPlan();
 
       std::string args =
          "alpaka::getPtrNative(deviceBuf_" + fNX + "), "
@@ -765,11 +747,11 @@ public:
 
       std::stringstream out;
       out << "\n//------ LAYERNORM_GPU_ALPAKA\n";
-      if (canParallel2) {
-         // Parallel: one block per row, blockSize2 threads per block
+      if (plan) {
+         // One block per row.
          out << SP << "alpaka::WorkDivMembers<Dim, Idx> workDiv_" << opName << "(\n";
-         out << SP << SP << "Vec::all(Idx{" << axesLengthStr << "}),\n";    // numBlocks = rows
-         out << SP << SP << "Vec::all(Idx{" << blockSize2 << "u}),\n";     // threads/block
+         out << SP << SP << "Vec::all(Idx{" << axesLengthStr << "}),\n";
+         out << SP << SP << "Vec::all(Idx{" << plan->threads << "u}),\n";
          out << SP << SP << "Vec::all(Idx{1u}));\n";
       } else {
          // Serial fallback: normal sofie_workdiv
