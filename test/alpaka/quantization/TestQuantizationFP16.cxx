@@ -84,9 +84,9 @@ TEST_F(QuantizationAlpakaTest, FP16CastRoundTripMatchesIeee)
    ExpectExact(y, ToFp16(x), "Cast to FLOAT16 and back");
 }
 
-// MatMul then Add, both FLOAT16 results: the product rounds before the bias is added (a fused
-// MatMul + Add would round once and differ).
-TEST_F(QuantizationAlpakaTest, FP16MatMulAddRoundsEachResult)
+// MatMul then Add of a constant bias: the parser fuses the pair into one Gemm, so the result
+// rounds to fp16 once, as ONNX Runtime computes it. Rounding the product first differs here.
+TEST_F(QuantizationAlpakaTest, FP16MatMulAddRoundsOnce)
 {
    constexpr std::size_t M = 8, K = 16, N = 16;
    const auto x = Input(M * K, 0.3f);
@@ -97,7 +97,7 @@ TEST_F(QuantizationAlpakaTest, FP16MatMulAddRoundsEachResult)
          double acc = 0.0;
          for (std::size_t k = 0; k < K; ++k)
             acc += static_cast<double>(x16[m * K + k]) * W(k * N + n);
-         expected[m * N + n] = Fp16Result(static_cast<double>(Fp16Result(acc)) + B(n));
+         expected[m * N + n] = Fp16Result(acc + B(n));
       }
    auto x_d = ToDevice(x);
    SOFIE_FP16_MatMul_Add::Session<Gpu> model("FP16_MatMul_Add_FromONNX_GPU_ALPAKA.dat");
@@ -293,8 +293,8 @@ TEST_F(QuantizationAlpakaTest, FP16HalfModelTakesAndReturnsFp16)
          double acc = 0.0;
          for (std::size_t k = 0; k < K; ++k)
             acc += x[m * K + k] * W(k * H + h);
-         // MatMul, Add and Relu each give a FLOAT16 result.
-         hidden[m * H + h] = std::max(Fp16Result(static_cast<double>(Fp16Result(acc)) + B(h)), 0.0f);
+         // MatMul + Add round once (one fused Gemm), then Relu.
+         hidden[m * H + h] = std::max(Fp16Result(acc + B(h)), 0.0f);
       }
    std::vector<double> y(M * N);
    std::vector<std::uint16_t> yBits(M * N);
@@ -303,8 +303,8 @@ TEST_F(QuantizationAlpakaTest, FP16HalfModelTakesAndReturnsFp16)
          double acc = 0.0;
          for (std::size_t h = 0; h < H; ++h)
             acc += hidden[m * H + h] * W2(h * N + n);
-         // Rounding the MatMul before the Add matters for 9 of these 64 outputs.
-         y[m * N + n] = Fp16Result(static_cast<double>(Fp16Result(acc)) + B2(n));
+         // Rounding once, not the product and then the sum, matters for 9 of these 64 outputs.
+         y[m * N + n] = Fp16Result(acc + B2(n));
          yBits[m * N + n] = Fp16Bits(y[m * N + n]);
       }
    std::vector<float> p(M * N);

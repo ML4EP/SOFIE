@@ -537,6 +537,34 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
    for (const auto &output : graph.output())
       graphOutputs.insert(output.name());
 
+   // A MatMul read only by an Add of a constant bias (every dim 1 but the last) is not rounded:
+   // the parser then fuses the pair into one Gemm whose result is rounded once, as ONNX Runtime
+   // computes it, instead of rounding the product and again the sum.
+   std::unordered_map<std::string, int> readers;
+   for (const auto &node : graph.node())
+      for (const auto &input : node.input())
+         ++readers[input];
+   std::unordered_set<std::string> biasConstants;
+   for (const auto &initializer : graph.initializer()) {
+      bool rowVector = initializer.dims_size() > 0;
+      for (int d = 0; d + 1 < initializer.dims_size(); ++d)
+         rowVector &= initializer.dims(d) == 1;
+      if (rowVector)
+         biasConstants.insert(initializer.name());
+   }
+   std::unordered_set<std::string> biasedProducts;
+   for (const auto &node : graph.node()) {
+      if (node.op_type() != "Add" || node.input_size() != 2)
+         continue;
+      for (int i = 0; i < 2; ++i)
+         if (biasConstants.count(node.input(1 - i)) != 0)
+            biasedProducts.insert(node.input(i));
+   }
+   auto fusesIntoGemm = [&](const onnx::NodeProto &node, const std::string &output) {
+      return node.op_type() == "MatMul" && biasedProducts.count(output) != 0 && readers[output] == 1 &&
+             graphOutputs.count(output) == 0;
+   };
+
    std::vector<std::pair<int, int>> toRound;
    std::vector<bool> visited(graph.node_size(), false);
    for (bool progressed = true; progressed;) {
@@ -572,7 +600,8 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
             fp16.insert(output);
             // An output already renamed by a previous rewrite has its Cast behind it.
             const bool rounded = output.size() > 11 && output.compare(output.size() - 11, 11, "_sofie_fp32") == 0;
-            if (!rounded && (kMovesFp16Codes.count(op) == 0 || graphOutputs.count(output) != 0))
+            if (!rounded && !fusesIntoGemm(node, output) &&
+                (kMovesFp16Codes.count(op) == 0 || graphOutputs.count(output) != 0))
                toRound.emplace_back(n, o);
          }
       }

@@ -1681,7 +1681,8 @@ def emit_fp16_cast_roundtrip():
 
 
 def emit_fp16_matmul_add():
-    # Cast(x[8,16]) @ w16[16,16] + b16[16], both results FLOAT16 (two roundings), Cast FLOAT.
+    # Cast(x[8,16]) @ w16[16,16] + b16[16], Cast FLOAT. SOFIE fuses MatMul + Add into one Gemm and
+    # rounds once, as ONNX Runtime does.
     m, k, n = 8, 16, 16
     emit21("FP16_MatMul_Add",
            [cast("x", "x16", F16), node("MatMul", ["x16", "w16"], ["mm"]), node("Add", ["mm", "b16"], ["s"]),
