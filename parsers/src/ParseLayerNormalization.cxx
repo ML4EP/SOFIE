@@ -52,6 +52,7 @@ ParserFuncSignature ParseLayerNormalization = [](RModelParser_ONNX &parser, cons
 
    std::unique_ptr<ROperator> op;
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_LayerNormalization<float>(axis, epsilon, stash_type, input_name, name_scale, name_bias,
                                                        output_name, name_mean, name_std));

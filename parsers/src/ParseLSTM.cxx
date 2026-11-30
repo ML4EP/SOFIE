@@ -86,6 +86,7 @@ ParserFuncSignature ParseLSTM = [](RModelParser_ONNX &parser, const onnx::NodePr
    }
 
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_LSTM<float>(
          attr_activation_alpha, attr_activation_beta, attr_activations, attr_clip, attr_direction, attr_hidden_size,

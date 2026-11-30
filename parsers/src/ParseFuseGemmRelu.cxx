@@ -45,6 +45,7 @@ ParserFuseFuncSignature ParseFuseGemmRelu = [](RModelParser_ONNX &parser, const 
       }
    }
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       if (gemmnode.input_size() == 2) {
          op.reset(new ROperator_Gemm<float>(attr_alpha, attr_beta, attr_transA, attr_transB, gemmnode.input(0),

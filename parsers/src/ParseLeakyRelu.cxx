@@ -28,6 +28,7 @@ ParserFuncSignature ParseLeakyRelu = [](RModelParser_ONNX &parser, const onnx::N
 
    std::string output_name = nodeproto.output(0);
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_LeakyRelu<float>(attr_alpha, input_name, output_name)); break;
    default:
       throw std::runtime_error("TMVA::SOFIE - Unsupported - Operator Leaky Relu does not yet support input type " +

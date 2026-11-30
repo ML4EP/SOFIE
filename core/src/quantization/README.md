@@ -72,8 +72,9 @@ and `QuantDecode` (codes → float):
   decode (`<name>_codes`). FP8 initializers read by a Q/DQ or QONNX boundary are left alone: they
   are that boundary's codes.
 - FP16 rounds every FLOAT16 result to fp16, as ONNX specifies, with one exception below. The
-  ONNX parser (with quantization enabled) records FLOAT16 tensors as float for the operator
-  parsers and, before parsing, renames each FLOAT16 output `y` of a computing node to
+  ONNX parser keeps FLOAT16 as the tensors' type, and the operator parsers create float operators
+  for FLOAT16 inputs (a FLOAT16 case next to FLOAT, as FP8 has its own cases); a build without
+  quantization rejects graphs with FLOAT16 tensors. Before parsing it renames each FLOAT16 output `y` of a computing node to
   `y_sofie_fp32` and adds `Cast(y_sofie_fp32 -> y, to=FLOAT16)`. Each such Cast becomes a snap
   pair that the producing kernel absorbs into its store. Three cases get no Cast:
   - the data movement that carries fp16 codes (Reshape, Flatten, Squeeze, Unsqueeze, Transpose),

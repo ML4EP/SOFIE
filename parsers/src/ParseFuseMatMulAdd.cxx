@@ -38,6 +38,7 @@ ParserFuseFuncSignature ParseFuseMatMulAdd = [](RModelParser_ONNX &parser, const
    int_t attr_transB = 0;
 
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Gemm<float>(attr_alpha, attr_beta, attr_transA, attr_transB, matmulnode.input(0),
                                           matmulnode.input(1), nameBias, addnode.output(0)));

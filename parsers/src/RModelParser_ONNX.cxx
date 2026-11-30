@@ -463,21 +463,7 @@ std::vector<std::string> RModelParser_ONNX::GetRegisteredOperators()
 
 void RModelParser_ONNX::RegisterTensorType(const std::string &name, ETensorType type)
 {
-#ifdef SOFIE_WITH_QUANTIZATION
-   // FLOAT16 values are parsed as float operators; the quantization workflow represents them as
-   // fp16 codes (native frontend). Without the workflow the type stays FLOAT16 and the float
-   // parsers reject it.
-   if (type == ETensorType::FLOAT16) {
-      fFloat16Tensors.insert(UTILITY::Clean_name(name));
-      type = ETensorType::FLOAT;
-   }
-#endif
    fTensorTypeMap[UTILITY::Clean_name(name)] = type;
-}
-
-bool RModelParser_ONNX::IsFloat16Tensor(const std::string &name) const
-{
-   return fFloat16Tensors.count(UTILITY::Clean_name(name)) != 0;
 }
 
 std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const onnx::GraphProto &graph) const
@@ -490,10 +476,17 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
    for (const auto &initializer : graph.initializer())
       if (initializer.data_type() == kFloat16)
          fp16.insert(initializer.name());
-   auto isFp16 = [&](const std::string &name) {
-      return !name.empty() && (fp16.count(name) != 0 || IsFloat16Tensor(name));
+   // A subgraph also reads FLOAT16 tensors of its enclosing graphs, registered in the type map.
+   auto registeredFp16 = [&](const std::string &name) {
+      const auto it = fTensorTypeMap.find(UTILITY::Clean_name(name));
+      return it != fTensorTypeMap.end() && it->second == ETensorType::FLOAT16;
    };
-   if (fp16.empty() && fFloat16Tensors.empty()) {
+   auto isFp16 = [&](const std::string &name) {
+      return !name.empty() && (fp16.count(name) != 0 || registeredFp16(name));
+   };
+   const bool anyRegisteredFp16 = std::any_of(fTensorTypeMap.begin(), fTensorTypeMap.end(),
+                                              [](const auto &entry) { return entry.second == ETensorType::FLOAT16; });
+   if (fp16.empty() && !anyRegisteredFp16) {
       bool castsToFp16 = false;
       for (const auto &node : graph.node())
          for (const auto &attribute : node.attribute())
@@ -707,7 +700,6 @@ RModel RModelParser_ONNX::Parse(std::string filename, bool verbose)
 
    fTensorTypeMap.clear();
    fOpsetVersionMap.clear();
-   fFloat16Tensors.clear();
 
    auto model = LoadModel(filename);
    if (!model)
@@ -828,7 +820,7 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
       graphName = graph.name();
 
 #ifdef SOFIE_WITH_QUANTIZATION
-   // ONNX computes FLOAT16 operators in (at least) float and rounds every FLOAT16 result to fp16.
+   // ONNX computes FLOAT16 operators in float and rounds every FLOAT16 result to fp16.
    // Make that rounding explicit as Casts, which the quantization workflow lowers into the
    // producing kernels' stores; the parser then sees a graph without implicit fp16 results.
    if (const auto toRound = Float16OutputsToRound(graph); !toRound.empty()) {
@@ -853,6 +845,24 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
          std::cout << "Rounding " << toRound.size() << " FLOAT16 results through explicit Casts\n";
       ParseONNXGraph(rmodel, rounded, graphName);
       return;
+   }
+#else
+   // The operator parsers create float operators for FLOAT16 inputs; only
+   // the quantization workflow stores those tensors as fp16 codes, so without it FLOAT16 is
+   // rejected here rather than generating float code over fp16 data.
+   {
+      constexpr int kFloat16 = static_cast<int>(ETensorType::FLOAT16);
+      bool usesFloat16 = false;
+      for (const auto &input : graph.input())
+         usesFloat16 |= input.type().tensor_type().elem_type() == kFloat16;
+      for (const auto &initializer : graph.initializer())
+         usesFloat16 |= initializer.data_type() == kFloat16;
+      for (const auto &node : graph.node())
+         for (const auto &attribute : node.attribute())
+            usesFloat16 |= node.op_type() == "Cast" && attribute.name() == "to" && attribute.i() == kFloat16;
+      if (usesFloat16)
+         throw std::runtime_error("TMVA::SOFIE - graph " + graphName +
+                                  " has FLOAT16 tensors, which need SOFIE built with SOFIE_WITH_QUANTIZATION=ON");
    }
 #endif
 

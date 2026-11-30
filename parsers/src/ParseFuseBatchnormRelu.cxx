@@ -24,6 +24,7 @@ ParserFuseFuncSignature ParseFuseBatchnormRelu = [](RModelParser_ONNX &parser, c
         std::size_t ftraining_mode = 0;
         
         switch (input_type) {
+        case ETensorType::FLOAT16:
         case ETensorType::FLOAT:
             if (batchnormnode.input_size() == 5) {
                 op.reset(new ROperator_BatchNormalization<float>(fepsilon, fmomentum, ftraining_mode, batchnormnode.input(0),

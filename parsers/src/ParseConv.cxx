@@ -55,6 +55,7 @@ ParserFuncSignature ParseConv = [](RModelParser_ONNX &parser, const onnx::NodePr
    std::string output_name = nodeproto.output(0);
 
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Conv<float>(attr_auto_pad, attr_dilations, attr_group, attr_kernel_shape, attr_pads,
                                          attr_strides, nodeproto.input(0), nodeproto.input(1), name_b, output_name));

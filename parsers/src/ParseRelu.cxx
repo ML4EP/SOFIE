@@ -20,6 +20,7 @@ ParserFuncSignature ParseRelu = [](RModelParser_ONNX &parser, const onnx::NodePr
    std::string output_name = nodeproto.output(0);
 
    switch (input_type) {
+   case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Relu<float>(input_name, output_name)); break;
    default:
       throw std::runtime_error("TMVA::SOFIE - Unsupported - Operator Relu does not yet support input type " +
