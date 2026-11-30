@@ -35,6 +35,17 @@ inline std::string ExactDoubleLiteral(double value)
    return out.str();
 }
 
+// Returns `value` as a C++ float literal.
+// ExactDoubleLiteral prints 1.0 as "1", and "1f" does not compile, so ".0" is added
+// when the number has no decimal point or exponent.
+inline std::string FloatLiteral(double value)
+{
+   std::string literal = ExactDoubleLiteral(value);
+   if (literal.find_first_of(".e") == std::string::npos)
+      literal += ".0";
+   return literal + "f";
+}
+
 // Kind of grid a fused boundary encodes onto. Integer and float8 grids share
 // value = (code - zeroPoint) * scale and differ only in the set of codes.
 enum class EQuantizationGridKind { Undefined = 0, Integer = 1, Float8E4M3 = 2, Float8E5M2 = 3, Float16 = 4 };

@@ -220,12 +220,38 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
 
    // The library's codes-output epilogue, when the stored value is exactly its arithmetic. It
    // reads the fused alpha and offset; the accumulate path reads the scales, column sums and bias.
-   const bool fusedOutput = traits.fusedCodesOutput && config.store.IsPlainCodes(traits.operandType) &&
-                            (plan->batch == 1 || plan->w.IsPerTensor());
+   bool fusedOutput = traits.fusedCodesOutput && config.store.IsPlainCodes(traits.operandType) &&
+                      (plan->batch == 1 || plan->w.IsPerTensor());
 
-   // Per-element scale: folded here, unless the library applies the operand scales.
    const double sx = plan->x.Scale();
    auto weightScale = [&](std::size_t n) { return plan->w.IsPerTensor() ? plan->w.Scale() : plan->w.Scale(n); };
+
+   // The fused epilogue's output-unit offset: bias minus the zero-point correction, over sY.
+   std::vector<double> fusedOffset;
+   if (fusedOutput && (!bias.empty() || !columnSums.empty())) {
+      const double sy = config.store.spec->Scale();
+      fusedOffset.resize(plan->N);
+      for (std::size_t n = 0; n < plan->N; ++n) {
+         const double correction = columnSums.empty() ? 0.0
+                                                      : alpha * sx * weightScale(n) *
+                                                           static_cast<double>(plan->x.ZeroPoint()) *
+                                                           static_cast<double>(columnSums[n]);
+         fusedOffset[n] = ((bias.empty() ? 0.0 : bias[n]) - correction) / sy;
+      }
+   }
+   // An exact-only family fuses when the epilogue's float arithmetic is the store's: unit alpha
+   // (acc + offset is then the float sum the epilogue kernel rounds) and an offset that its bias
+   // type holds unchanged.
+   if (fusedOutput && traits.fusedExactOnly) {
+      const auto &out = *config.store.spec;
+      fusedOutput = plan->w.IsPerTensor() && alpha * sx * plan->w.Scale() / out.Scale() == 1.0;
+      for (std::size_t n = 0; fusedOutput && n < fusedOffset.size(); ++n) {
+         const double asFloat = static_cast<double>(static_cast<float>(fusedOffset[n]));
+         fusedOutput = QuantDecodeCode(out, QuantEncodeValue(out, asFloat, 0), 0) == asFloat;
+      }
+   }
+
+   // Per-element scale: folded here, unless the library applies the operand scales.
    if (traits.scalesInLibrary) {
       config.scale = 1.0;
       config.scaleX = name + "_sx";
@@ -245,18 +271,20 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
 
    if (fusedOutput) {
       const double sy = config.store.spec->Scale();
-      const bool hasOffset = !bias.empty() || !columnSums.empty();
+      const bool hasOffset = !fusedOffset.empty();
       if (hasOffset) {
-         std::vector<float> offset(plan->N);
-         for (std::size_t n = 0; n < plan->N; ++n) {
-            const double correction = columnSums.empty() ? 0.0
-                                                         : alpha * sx * weightScale(n) *
-                                                              static_cast<double>(plan->x.ZeroPoint()) *
-                                                              static_cast<double>(columnSums[n]);
-            offset[n] = static_cast<float>(((bias.empty() ? 0.0 : bias[n]) - correction) / sy);
-         }
          config.fusedBias = name + "_fused_bias";
-         rewriter.AddConstant(config.fusedBias, ETensorType::FLOAT, {plan->N}, ToBuffer(offset));
+         if (traits.fusedBiasType == ETensorType::FLOAT) {
+            std::vector<float> offset(fusedOffset.begin(), fusedOffset.end());
+            rewriter.AddConstant(config.fusedBias, ETensorType::FLOAT, {plan->N}, ToBuffer(offset));
+         } else {
+            // Codes on the output grid, which the checks above made exact.
+            std::vector<double> codes(plan->N);
+            for (std::size_t n = 0; n < plan->N; ++n)
+               codes[n] = QuantEncodeValue(*config.store.spec, fusedOffset[n], 0);
+            rewriter.AddConstant(config.fusedBias, traits.fusedBiasType, {plan->N},
+                                 PackCodes(traits.fusedBiasType, codes));
+         }
       }
       if (plan->w.IsPerTensor()) {
          config.fusedAlpha = alpha * sx * plan->w.Scale() / sy;

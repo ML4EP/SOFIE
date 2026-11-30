@@ -38,7 +38,8 @@ struct QuantStorePlan {
    // Returns the statements that convert `valueVar` (a double) into the value stored in `dest`.
    std::string Statements(const std::string &valueVar, const std::string &dest, const std::string &indent) const;
    // Returns true when the store is exactly "round(v / scale) saturated to `type`" (zero point 0,
-   // full range, nearest-even, no clamp), which a BLAS epilogue writing `type` computes.
+   // full range, nearest-even, no clamp), or the unscaled fp16 rounding of v, which a BLAS
+   // epilogue writing `type` computes.
    bool IsPlainCodes(ETensorType type) const;
 };
 

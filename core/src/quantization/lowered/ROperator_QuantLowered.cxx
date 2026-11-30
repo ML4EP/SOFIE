@@ -52,7 +52,13 @@ std::string QuantStorePlan::Statements(const std::string &valueVar, const std::s
 
 bool QuantStorePlan::IsPlainCodes(ETensorType type) const
 {
-   if (form != EQuantForm::Codes || !spec || clamp || !IsFullRangeIntegerGrid(*spec, type))
+   if (form != EQuantForm::Codes || !spec || clamp)
+      return false;
+   // Unscaled fp16: the epilogue's float-to-half conversion (nearest even, overflow to infinity)
+   // is EncodeFp16Scaled with scale 1.
+   const bool unscaledFp16 = spec->encoding == EQuantEncoding::FP16 && type == ETensorType::FLOAT16 &&
+                             spec->CodeType() == type && spec->IsPerTensor() && spec->Scale() == 1.0;
+   if (!unscaledFp16 && !IsFullRangeIntegerGrid(*spec, type))
       return false;
    // The encode re-snaps an absorbed pair on the same grid; a pair on another grid needs a separate snap.
    return !snapBefore || SameGrid(*snapBefore, *spec);

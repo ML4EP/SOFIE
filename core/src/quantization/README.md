@@ -153,14 +153,16 @@ What each arithmetic family lowers:
 
 - **Dense linear** (GEMM families `Int8`, `E4M3`, `Fp16`): signed int8 per-tensor input (any zero point; a non-zero one needs a
   constant weight for the column sums), symmetric int8 weight per tensor or per output
-  channel; or E4M3 input and weight; or fp16 input and weight (`matmulFp16Fp32`, float
-  accumulator plus the SOFIE epilogue). Any K and N lower: the vendor kernels need K and N
+  channel; or E4M3 input and weight; or fp16 input and weight (fp32 accumulation). Any K and N lower: the vendor kernels need K and N
   aligned to 4 (K to 16 for float8, 8 for fp16 tensor cores), and sofieBLAS runs other shapes on its native kernels,
   which are far slower (the SOFIE trace notes such a layer).
   Batched MatMul with a runtime right operand needs it transposed to [N, K] first (the
   canonicalisation in `RModel` does that). Plain symmetric int8 outputs are written by one
-  fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`);
-  everything else runs the int32 / float accumulator through a SOFIE epilogue kernel.
+  fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`), and
+  unscaled fp16 outputs by one `matmulFp16Fp16` call that adds the fp16 bias and Relu in
+  float and rounds once, as ONNX Runtime's Gemm does (only when that is exact: alpha 1 and a
+  bias fp16 holds unchanged); everything else runs the int32 / float accumulator through a
+  SOFIE epilogue kernel.
 - **Conv**: signed int8, E4M3 or fp16 input and weight. im2col into code columns plus a
   strided-batched sofieBLAS matmul when the weight is symmetric, the conv is not depthwise and
   the column buffer stays under 256 MiB; a direct SOFIE kernel otherwise. The choice is made at
@@ -236,8 +238,6 @@ sofieBLAS still lacks, and what SOFIE does meanwhile (this table is the record):
 | fp8 matmul with a float bias (it takes BF16) | SOFIE epilogue kernel adds the float bias |
 | int8 / fp8 convolution (implicit GEMM) | SOFIE im2col + strided-batched matmul, or a direct kernel |
 | per-call workspace query | the fixed 32 MiB sofieBLAS workspace is not accounted for |
-| strided-batched fp16 matmul | one `matmulFp16Fp32` call per batch entry (a host loop) |
-| native fallback for the fp16 calls (they throw when the vendor library has no algorithm) | none yet; every shape tested so far runs on cuBLASLt |
 
 The vendor kernels need aligned shapes and (for float8) the TN layout; sofieBLAS now moves
 anything else to its native path itself, so SOFIE no longer keeps misaligned layers in float.

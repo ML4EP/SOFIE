@@ -6,10 +6,10 @@
 // with ('t','n'), the 'TN' layout the quantized BLAS kernels require; W is stored [N,K]. The GEMM
 // family (RQuantization_GemmFamily.hxx) fixes the operand codes and the library call:
 //
-//   fused:    families with fusedCodesOutput (int8): one blas.int8Matmul / int8MatmulVectorAlpha /
-//             ...StridedBatched call writes the codes with a float scale, an output-unit bias and
-//             the library's Relu epilogue; requires a plain full-range store (per-channel weights
-//             use int8MatmulVectorAlpha)
+//   fused:    families with fusedCodesOutput: one blas.int8Matmul / int8MatmulVectorAlpha /
+//             matmulFp16Fp16 / ...StridedBatched call writes the codes with a float scale, an
+//             output-unit bias and the library's Relu epilogue; requires a plain store
+//             (full-range int8, or unscaled fp16; per-channel weights use int8MatmulVectorAlpha)
 //   unfused:  the family's accumulate call (int8 -> int32, e4m3 -> float with the A/B scales as
 //             device scalars), then the epilogue kernel
 // The epilogue kernel computes v = scale * (acc - zpX * colsum[n]) + bias[n] in double and
@@ -38,7 +38,8 @@ struct QuantizedDenseLinearConfig {
    std::string fusedEpilogue;     // "Epilogue::Default" / "Bias" / "Relu" / "ReluBias"
    double fusedAlpha = 1.0;       // Per-tensor alpha*sX*sW/sY
    std::string fusedAlphaVector;  // Per-channel alpha*sX*sW[n]/sY, float [N]
-   std::string fusedBias;         // Output-unit bias with zero-point correction, float [N]
+   std::string fusedBias;         // Output-unit bias with zero-point correction, [N] of the
+                                  // family's fusedBiasType
    // Operand scales as float [1] device scalars, for families with scalesInLibrary.
    std::string scaleX, scaleW;
 };
@@ -74,10 +75,11 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
    std::string FusedCall() const
    {
       QuantGemmFusedOutput fused;
-      fused.alpha = ExactDoubleLiteral(fC.fusedAlpha) + "f";
+      fused.alpha = FloatLiteral(fC.fusedAlpha);
       if (!fC.fusedAlphaVector.empty())
          fused.alphaVector = Ptr(fC.fusedAlphaVector);
-      fused.bias = OrNull(fC.fusedBias, "float");
+      if (!fC.fusedBias.empty())
+         fused.bias = Ptr(fC.fusedBias);
       fused.epilogue = fC.fusedEpilogue;
       return QuantGemmFusedCodesCall(Traits(), Call(Ptr(fC.y)), fused);
    }

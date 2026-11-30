@@ -26,7 +26,7 @@ namespace SOFIE {
 enum class EQuantGemmFamily : std::uint8_t {
    Int8,   // int8 x int8 -> int32 (blas.int8Matmul*)
    E4M3,   // e4m3 x e4m3 -> float (blas.matmulFp8Fp32*)
-   Fp16,   // fp16 x fp16 -> float (blas.matmulFp16Fp32; batched as a loop of calls)
+   Fp16,   // fp16 x fp16 -> float or fp16 (blas.matmulFp16Fp32* / matmulFp16Fp16*)
 };
 
 struct QuantGemmTraits {
@@ -45,6 +45,12 @@ struct QuantGemmTraits {
    // The library has an epilogue that writes full-range operandType codes directly (scale, bias,
    // Relu, saturate); see ROperator_QuantizedDenseLinear's fused path.
    bool fusedCodesOutput;
+   // Storage of that epilogue's bias (FLOAT, or FLOAT16 for the fp16 family).
+   ETensorType fusedBiasType;
+   // The fused epilogue is used only where it computes the stored value exactly: alpha 1 and
+   // every bias value representable in fusedBiasType. The fp16 family sets it, since its output
+   // must match ONNX Runtime bit for bit; int8 accepts the library's float arithmetic.
+   bool fusedExactOnly;
    // The call reads OCP float8 bytes; FNUZ-only targets are rejected at compile time.
    bool requiresOcpFloat8;
 };
@@ -74,7 +80,7 @@ std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGe
 struct QuantGemmFusedOutput {
    std::string alpha;          // Per-tensor float scale
    std::string alphaVector;    // Per-row float scales [m] (unbatched only); replaces alpha when set
-   std::string bias;           // float [m] pointer, or a typed nullptr
+   std::string bias;           // fusedBiasType [m] pointer; empty when absent
    std::string epilogue;       // "Epilogue::Default" / "Bias" / "Relu" / "ReluBias"
 };
 

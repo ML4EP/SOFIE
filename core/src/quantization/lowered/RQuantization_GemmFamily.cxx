@@ -9,19 +9,24 @@ namespace {
 const QuantGemmTraits kInt8Traits{
    EQuantGemmFamily::Int8, "int8", ETensorType::INT8, ETensorType::INT32,
    /*kAlignment=*/4,       /*nAlignment=*/4,
-   /*integerAccumulate=*/true, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true, /*requiresOcpFloat8=*/false};
+   /*integerAccumulate=*/true, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
+   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*requiresOcpFloat8=*/false};
 
 const QuantGemmTraits kE4M3Traits{
    EQuantGemmFamily::E4M3, "e4m3", ETensorType::FLOAT8E4M3FN, ETensorType::FLOAT,
    /*kAlignment=*/16,      /*nAlignment=*/4,
-   /*integerAccumulate=*/false, /*scalesInLibrary=*/true, /*fusedCodesOutput=*/false, /*requiresOcpFloat8=*/true};
+   /*integerAccumulate=*/false, /*scalesInLibrary=*/true, /*fusedCodesOutput=*/false,
+   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*requiresOcpFloat8=*/true};
 
 // fp32 accumulation, as ONNX Runtime's fp16 GEMMs; the operand scales (1 for native fp16) are
-// folded into the epilogue. Alignment 8 (16 bytes) only selects the tensor-core kernels.
+// folded into the epilogue. The fused call adds an fp16 bias and Relu in float and rounds to
+// fp16 once, as ONNX Runtime's Gemm does. Alignment 8 (16 bytes) only selects the tensor-core
+// kernels.
 const QuantGemmTraits kFp16Traits{
    EQuantGemmFamily::Fp16, "fp16", ETensorType::FLOAT16, ETensorType::FLOAT,
    /*kAlignment=*/8,       /*nAlignment=*/8,
-   /*integerAccumulate=*/false, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/false, /*requiresOcpFloat8=*/false};
+   /*integerAccumulate=*/false, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
+   /*fusedBiasType=*/ETensorType::FLOAT16, /*fusedExactOnly=*/true, /*requiresOcpFloat8=*/false};
 
 // Narrower signed grids (int2..int7) also store int8 values and would multiply exactly on these
 // kernels; they are not selected yet because no test covers them.
@@ -42,9 +47,10 @@ std::string Fp8(const std::string &ptr)
    return "reinterpret_cast<" + kBlasType + "Fp8E4M3Type const *>(" + ptr + ")";
 }
 
-std::string Fp16(const std::string &ptr)
+// Views `ptr` as the library's half type: const for operands and bias, writable for an output.
+std::string Fp16(const std::string &ptr, bool writable = false)
 {
-   return "reinterpret_cast<" + kBlasType + "Fp16Type const *>(" + ptr + ")";
+   return "reinterpret_cast<" + kBlasType + (writable ? "Fp16Type *>(" : "Fp16Type const *>(") + ptr + ")";
 }
 
 bool IsPerTensorFp16(const QuantSpec &spec)
@@ -98,14 +104,12 @@ std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGe
    }
    case EQuantGemmFamily::Fp16: {
       const std::string floatNull = "static_cast<float const *>(nullptr)";
-      if (!c.batched)
-         return "blas.matmulFp16Fp32(" + dims + ", 1.0f, " + Fp16(c.a) + ", " + Fp16(c.b) + ", 0.0f, " + floatNull +
-                ", " + c.d + ", Epilogue::Default)";
-      // sofieBLAS has no strided-batched fp16 call yet: one call per batch entry, kept a single
-      // statement (Conv emits it as the body of its own loop over b).
-      return "for (std::size_t sofie_g = 0; sofie_g < " + batchTail + "; ++sofie_g) blas.matmulFp16Fp32(" + dims +
-             ", 1.0f, " + Fp16(c.a) + " + sofie_g * " + c.strideA + "LL, " + Fp16(c.b) + " + sofie_g * " + c.strideB +
-             "LL, 0.0f, " + floatNull + ", (" + c.d + ") + sofie_g * " + c.strideD + "LL, Epilogue::Default)";
+      if (c.batched)
+         return "blas.matmulFp16Fp32StridedBatched(" + dims + ", 1.0f, " + Fp16(c.a) + ", " + c.strideA + "LL, " +
+                Fp16(c.b) + ", " + c.strideB + "LL, 0.0f, " + floatNull + ", " + c.d + ", " + c.strideD + "LL, " +
+                batchTail + ", Epilogue::Default)";
+      return "blas.matmulFp16Fp32(" + dims + ", 1.0f, " + Fp16(c.a) + ", " + Fp16(c.b) + ", 0.0f, " + floatNull +
+             ", " + c.d + ", Epilogue::Default)";
    }
    }
    throw std::logic_error("SOFIE quantization: unknown GEMM family");
@@ -116,18 +120,31 @@ std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGe
 {
    const std::string dims = "'t', 'n', " + c.m + ", " + c.n + ", " + c.k;
    switch (traits.family) {
-   case EQuantGemmFamily::Int8:
+   case EQuantGemmFamily::Int8: {
+      const std::string bias = f.bias.empty() ? "static_cast<float const *>(nullptr)" : f.bias;
       if (c.batched)
          return "blas.int8MatmulStridedBatched(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.strideA + "LL, " +
-                c.b + ", " + c.strideB + "LL, " + f.bias + ", " + c.d + ", " + c.strideD + "LL, " +
+                c.b + ", " + c.strideB + "LL, " + bias + ", " + c.d + ", " + c.strideD + "LL, " +
                 std::to_string(c.batch) + ", " + f.epilogue + ")";
       if (!f.alphaVector.empty())
-         return "blas.int8MatmulVectorAlpha(" + dims + ", " + f.alphaVector + ", " + c.a + ", " + c.b + ", " + f.bias +
+         return "blas.int8MatmulVectorAlpha(" + dims + ", " + f.alphaVector + ", " + c.a + ", " + c.b + ", " + bias +
                 ", " + c.d + ", " + f.epilogue + ")";
-      return "blas.int8Matmul(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.b + ", " + f.bias + ", " + c.d + ", " +
+      return "blas.int8Matmul(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.b + ", " + bias + ", " + c.d + ", " +
              f.epilogue + ")";
-   case EQuantGemmFamily::E4M3:
-   case EQuantGemmFamily::Fp16: break;
+   }
+   case EQuantGemmFamily::Fp16: {
+      if (!f.alphaVector.empty())
+         break;
+      const std::string bias =
+         f.bias.empty() ? "static_cast<" + kBlasType + "Fp16Type const *>(nullptr)" : Fp16(f.bias);
+      if (c.batched)
+         return "blas.matmulFp16Fp16StridedBatched(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + c.strideA +
+                "LL, " + Fp16(c.b) + ", " + c.strideB + "LL, 0.0f, " + bias + ", " + Fp16(c.d, /*writable=*/true) + ", " +
+                c.strideD + "LL, " + std::to_string(c.batch) + ", " + f.epilogue + ")";
+      return "blas.matmulFp16Fp16(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + Fp16(c.b) + ", 0.0f, " +
+             bias + ", " + Fp16(c.d, /*writable=*/true) + ", " + f.epilogue + ")";
+   }
+   case EQuantGemmFamily::E4M3: break;
    }
    throw std::logic_error(std::string("SOFIE quantization: the ") + traits.label +
                           " GEMM family has no codes-output epilogue");
