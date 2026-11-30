@@ -60,15 +60,18 @@ struct QuantContext {
 
 // Chain of following operators that an operator computes itself (e.g. the boundary pair and
 // Relu after a Gemm). The chain's operators are not emitted, and the absorbing operator
-// writes `output`, the chain's last tensor, in place of its own.
+// writes `output`, the chain's last tensor, in place of its own. A chain operator may read a
+// tensor from outside the chain (the residual of an absorbed Add): the absorbing operator reads
+// it itself, as its side input.
 struct QuantAbsorption {
    std::vector<std::size_t> operators;   // in graph order
    std::string output;
+   std::vector<std::string> sideInputs;
 };
 
 // Decide-pass result for one operator, passed to its handler's Lower.
 struct LoweringDecision {
-   std::vector<QuantBinding> inputs;    // one per input slot
+   std::vector<QuantBinding> inputs;    // one per input slot, then one per absorption side input
    std::vector<QuantBinding> outputs;   // one per output slot (the absorbed chain's output if any)
    std::optional<QuantAbsorption> absorption;
 
@@ -99,7 +102,8 @@ public:
 
    // Decide: returns the forms this operator reads on `input` / writes on `output` onto
    // `target`, most preferred first. Lower must honour every form offered here. For an operator
-   // with an absorption, output 0 is the absorbed chain's output.
+   // with an absorption, output 0 is the absorbed chain's output, and input InputCount() + k is
+   // the absorption's side input k.
    virtual QuantForms AcceptedInputForms(const QuantContext &, std::size_t /*input*/) const
    {
       return {EQuantForm::Float};

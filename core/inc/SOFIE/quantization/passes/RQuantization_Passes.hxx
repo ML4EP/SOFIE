@@ -34,6 +34,8 @@ struct QuantPlan {
    std::map<std::size_t, LoweringDecision> decisions;        // operators with a non-float decision
    std::set<std::size_t> pinnedFloat;                        // operators whose handler declined to lower
    std::set<std::size_t> absorbed;                           // operators inside an absorption
+   std::map<std::size_t, QuantAbsorption> absorptions;       // absorbing operator -> its chain
+   std::map<std::size_t, std::size_t> absorbedBy;            // absorbed operator -> absorbing one
    std::unordered_map<std::string, std::size_t> producerOverride;   // tensor -> absorbing operator
    std::set<std::string> loweredConstants;                   // constants the committed lowering added
 
@@ -43,6 +45,8 @@ struct QuantPlan {
       eliminatedBoundaries.clear();
       decisions.clear();
       absorbed.clear();
+      absorptions.clear();
+      absorbedBy.clear();
       producerOverride.clear();
       loweredConstants.clear();
    }

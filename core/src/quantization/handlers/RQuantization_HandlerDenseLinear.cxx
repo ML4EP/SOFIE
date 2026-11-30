@@ -89,6 +89,24 @@ std::optional<DensePlan> PlanDense(const QuantContext &ctx)
    return plan;
 }
 
+// Returns true when the Gemm's C is a residual: a runtime tensor of Y's shape (a bias-free MatMul
+// and the Add that follows it, fused by the parser), which families with addsResidual add in the
+// epilogue.
+bool IsResidual(const QuantContext &ctx, const DensePlan &plan)
+{
+   if (!plan.Traits().addsResidual || ctx.op.InputCount() < 3 || ctx.op.Input(2).empty())
+      return false;
+   const auto &graph = ctx.Graph();
+   return !graph.IsConstant(ctx.op.Input(2)) && graph.Shape(ctx.op.Input(2)) == graph.Shape(ctx.op.Output(0));
+}
+
+// Returns true when the Gemm may absorb a following residual Add: families with addsResidual,
+// when C is not already a residual.
+bool AbsorbsResidual(const QuantContext &ctx, const DensePlan &plan)
+{
+   return plan.Traits().addsResidual && !IsResidual(ctx, plan);
+}
+
 std::string FusedEpilogueName(bool bias, bool relu)
 {
    if (bias)
@@ -113,9 +131,10 @@ std::vector<double> WeightNK(const QuantContext &ctx, const std::string &tensor,
 
 std::optional<QuantAbsorption> DenseLinearHandler::AbsorbConsumers(const QuantContext &ctx) const
 {
-   if (!PlanDense(ctx))
+   const auto plan = PlanDense(ctx);
+   if (!plan)
       return std::nullopt;
-   auto epilogue = FindAbsorbableEpilogue(ctx, ctx.op.Output(0));
+   auto epilogue = FindAbsorbableEpilogue(ctx, ctx.op.Output(0), AbsorbsResidual(ctx, *plan));
    if (!epilogue)
       return std::nullopt;
    return epilogue->absorption;
@@ -123,7 +142,13 @@ std::optional<QuantAbsorption> DenseLinearHandler::AbsorbConsumers(const QuantCo
 
 QuantForms DenseLinearHandler::AcceptedInputForms(const QuantContext &ctx, std::size_t input) const
 {
-   if (input > 1 || !PlanDense(ctx))
+   // X, W, and a residual: C when it is one, or the absorbed Add's (side input 0, after the
+   // operator's own inputs); a constant C (the bias) is read as float.
+   const auto plan = PlanDense(ctx);
+   if (!plan)
+      return {EQuantForm::Float};
+   const bool residual = (input == 2 && IsResidual(ctx, *plan)) || input >= ctx.op.InputCount();
+   if (input > 1 && !residual)
       return {EQuantForm::Float};
    return {EQuantForm::Codes, EQuantForm::Float};
 }
@@ -191,9 +216,12 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       }
    }
 
-   // Bias: beta * C, one value per output column, from a constant.
+   // C: a residual, or the bias, beta * C, one value per output column from a constant.
    std::vector<double> bias;
-   if (decision.inputs.size() > 2 && !ctx.op.Input(2).empty()) {
+   if (IsResidual(ctx, *plan)) {
+      config.residual = decision.inputs[2];
+      config.residualScale = gemm.GetBeta();
+   } else if (ctx.op.InputCount() > 2 && !ctx.op.Input(2).empty()) {
       const auto &c = decision.inputs[2];
       if (c.form == EQuantForm::Codes || !ctx.Graph().IsConstant(c.tensor))
          return Decline(ctx, "bias " + c.tensor + " is not a float constant");
@@ -208,7 +236,13 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
    // The epilogue: what this Gemm absorbed, its own fused activation, the decided form.
    std::optional<AbsorbedEpilogue> absorbed;
    if (decision.absorption)
-      absorbed = FindAbsorbableEpilogue(ctx, ctx.op.Output(0));
+      absorbed = FindAbsorbableEpilogue(ctx, ctx.op.Output(0), AbsorbsResidual(ctx, *plan));
+   if (absorbed && absorbed->residual) {
+      if (decision.inputs.size() != ctx.op.InputCount() + 1)
+         return Decline(ctx, "dense-linear: the absorbed residual has no decided binding");
+      config.residual = decision.inputs[ctx.op.InputCount()];
+      config.residualScale = 1.0;
+   }
    config.store = StorePlanFor(decision.outputs[0], absorbed);
    if (gemm.GetActivationType() == EActivationType::RELU) {
       if (config.store.snapBefore || config.store.clamp)
@@ -220,8 +254,13 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
 
    // The library's codes-output epilogue, when the stored value is exactly its arithmetic. It
    // reads the fused alpha and offset; the accumulate path reads the scales, column sums and bias.
+   // A residual is the library call's C (beta 1), so it must be codes on the output's grid.
+   const bool residualAsC = config.residual.tensor.empty() ||
+                            (config.residualScale == 1.0 && config.residual.form == EQuantForm::Codes &&
+                             config.residual.spec && config.store.spec &&
+                             SameGrid(*config.residual.spec, *config.store.spec));
    bool fusedOutput = traits.fusedCodesOutput && config.store.IsPlainCodes(traits.operandType) &&
-                      (plan->batch == 1 || plan->w.IsPerTensor());
+                      (plan->batch == 1 || plan->w.IsPerTensor()) && residualAsC;
 
    const double sx = plan->x.Scale();
    auto weightScale = [&](std::size_t n) { return plan->w.IsPerTensor() ? plan->w.Scale() : plan->w.Scale(n); };

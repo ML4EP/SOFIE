@@ -51,6 +51,10 @@ struct QuantGemmTraits {
    // every bias value representable in fusedBiasType. The fp16 family sets it, since its output
    // must match ONNX Runtime bit for bit; int8 accepts the library's float arithmetic.
    bool fusedExactOnly;
+   // A residual (a runtime tensor of the output's shape: the Gemm's C, or the other operand of
+   // an Add the Gemm absorbs) is added in the epilogue: by the fused call as C from its own
+   // buffer with beta 1, by the epilogue kernel otherwise.
+   bool addsResidual;
    // The call reads OCP float8 bytes; FNUZ-only targets are rejected at compile time.
    bool requiresOcpFloat8;
 };
@@ -82,6 +86,8 @@ struct QuantGemmFusedOutput {
    std::string alphaVector;    // Per-row float scales [m] (unbatched only); replaces alpha when set
    std::string bias;           // fusedBiasType [m] pointer; empty when absent
    std::string epilogue;       // "Epilogue::Default" / "Bias" / "Relu" / "ReluBias"
+   std::string residual;       // operandType codes of D's shape, added as C (beta 1) before the
+                               // Relu; empty when absent (families with addsResidual)
 };
 
 // Returns the call that writes operandType codes to call.d directly. Requires fusedCodesOutput.

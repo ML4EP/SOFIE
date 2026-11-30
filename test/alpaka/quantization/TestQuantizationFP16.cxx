@@ -20,6 +20,7 @@
 #include "FP16_LayerNorm_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_Softmax_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_HalfMLP_FromONNX_GPU_ALPAKA.hxx"
+#include "FP16_Residual_FromONNX_GPU_ALPAKA.hxx"
 
 #include "SOFIE/quantization/spec/RQuantization_Codec.hxx"
 
@@ -327,6 +328,76 @@ TEST_F(QuantizationAlpakaTest, FP16HalfModelTakesAndReturnsFp16)
    for (std::size_t i = 0; i < pBits.size(); ++i)
       pValues[i] = static_cast<float>(Fp16Value(pBits[i]));
    ExpectWithinFp16Ulps(pValues, p, 1.0, "fp16 Softmax output p");
+}
+
+// Residual blocks (emit_fp16_residual): each GEMM absorbs the residual Add that follows it.
+// Bias-free: r = Relu(x16 @ w1 + x16), y = r @ w2 + r, the sum rounded to fp16 once. With a bias:
+// z = Gemm(r, w3^T, b3) + r and t = r @ w2 + b3 + r. cuBLASLt rounds those after the residual and
+// again after the bias; a single rounding (SOFIE's epilogue kernel, sofieBLAS's fallback) is
+// accepted too, but not ONNX Runtime's order (the bias, then the residual). u is y's computation
+// delivered as float, so its GEMM adds the residual in SOFIE's epilogue kernel. x is a multiple
+// of 1/4 and every float sum is exact, so the references compare bit for bit.
+TEST_F(QuantizationAlpakaTest, FP16ResidualAddFoldsIntoTheGemm)
+{
+   constexpr std::size_t M = 8, K = 16;
+   std::vector<float> x(M * K);
+   for (std::size_t i = 0; i < x.size(); ++i)
+      x[i] = (static_cast<float>((i * 5 + 1) % 23) - 11.0f) * 0.25f;
+   std::vector<double> r(M * K);
+   for (std::size_t m = 0; m < M; ++m)
+      for (std::size_t n = 0; n < K; ++n) {
+         double acc = 0.0;
+         for (std::size_t k = 0; k < K; ++k)
+            acc += static_cast<double>(x[m * K + k]) * W(k * K + n);
+         r[m * K + n] = std::max(Fp16Result(acc + x[m * K + n]), 0.0f);
+      }
+   std::vector<std::uint16_t> y(M * K);
+   std::vector<float> u(M * K), zOnce(M * K), zResidualFirst(M * K), tOnce(M * K), tResidualFirst(M * K);
+   std::size_t yDiffers = 0, zOrtDiffers = 0, tOrtDiffers = 0;
+   for (std::size_t m = 0; m < M; ++m)
+      for (std::size_t n = 0; n < K; ++n) {
+         const std::size_t i = m * K + n;
+         double mm = 0.0, gemm = 0.0;
+         for (std::size_t k = 0; k < K; ++k) {
+            mm += r[m * K + k] * W2(k * K + n);
+            gemm += r[m * K + k] * W2(n * K + k);
+         }
+         const double res = r[i];
+         const float yOnce = Fp16Result(mm + res);
+         yDiffers += yOnce != Fp16Result(static_cast<double>(Fp16Result(mm)) + res);
+         y[i] = Fp16Bits(yOnce);
+         u[i] = yOnce;
+         // The accepted results with a bias, and ONNX Runtime's, which the fold must not give.
+         auto orders = [&](double product, float &once, float &residualFirst) {
+            once = Fp16Result(product + res + B2(n));
+            residualFirst = Fp16Result(static_cast<double>(Fp16Result(product + res)) + B2(n));
+            const float ort = Fp16Result(static_cast<double>(Fp16Result(product + B2(n))) + res);
+            return ort != once && ort != residualFirst;
+         };
+         zOrtDiffers += orders(gemm, zOnce[i], zResidualFirst[i]);
+         tOrtDiffers += orders(mm, tOnce[i], tResidualFirst[i]);
+      }
+   // The order of the roundings changes some outputs, so the test tells them apart.
+   EXPECT_GT(yDiffers, 0u);
+   EXPECT_GT(zOrtDiffers, 0u);
+   EXPECT_GT(tOrtDiffers, 0u);
+
+   auto x_d = ToDevice(x);
+   SOFIE_FP16_Residual::Session<Gpu> model("FP16_Residual_FromONNX_GPU_ALPAKA.dat");
+   auto outputs = model.infer(x_d);
+   ExpectExact(ReadBack<std::uint16_t>(std::get<0>(outputs), M * K), y, "bias-free residual blocks, rounded once");
+   auto expectEither = [&](const std::vector<std::uint16_t> &got, const std::vector<float> &once,
+                           const std::vector<float> &residualFirst, const char *what) {
+      for (std::size_t i = 0; i < got.size(); ++i)
+         EXPECT_TRUE(got[i] == Fp16Bits(once[i]) || got[i] == Fp16Bits(residualFirst[i]))
+            << what << " at " << i << ": got 0x" << std::hex << got[i] << ", rounded once 0x" << Fp16Bits(once[i])
+            << ", residual first 0x" << Fp16Bits(residualFirst[i]) << std::dec;
+   };
+   expectEither(ReadBack<std::uint16_t>(std::get<1>(outputs), M * K), zOnce, zResidualFirst,
+                "Gemm with a bias and a residual");
+   expectEither(ReadBack<std::uint16_t>(std::get<2>(outputs), M * K), tOnce, tResidualFirst,
+                "MatMul, bias Add and a residual");
+   ExpectExact(ReadBack<float>(std::get<3>(outputs), M * K), u, "bias-free residual block through the epilogue kernel");
 }
 
 namespace {

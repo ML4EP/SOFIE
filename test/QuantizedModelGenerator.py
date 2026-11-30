@@ -1787,6 +1787,30 @@ def emit_fp16_half_mlp():
             fp16_values("b2", [_fp16_b(i) + ((i * 5) % 7 - 3) * 2.0 ** -5 for i in range(8)], [8])])
 
 
+def emit_fp16_residual():
+    # Residual blocks on x16 = Cast(x[8,16]), each a GEMM and the residual Add that SOFIE folds
+    # into it. Bias-free: r = Relu(x16 @ w1 + x16) and y = r @ w2 + r, rounded once. With a bias:
+    # z = Gemm(r, w3^T, b3) + r and t = r @ w2 + b3 + r, which cuBLASLt rounds after the residual
+    # and again after the bias (ONNX Runtime rounds after the bias, then after the residual).
+    # y, z and t are FLOAT16 graph outputs; u, y's computation cast to FLOAT, takes the residual
+    # through SOFIE's epilogue kernel instead of the library call. w2, w3 and b3 carry fine
+    # fractions, so that the order of the roundings changes some outputs.
+    m, k = 8, 16
+    fine = [_fp16_w(i) + ((i * 3) % 7 - 3) * 2.0 ** -8 for i in range(k * k)]
+    emit21("FP16_Residual",
+           [cast("x", "x16", F16), node("MatMul", ["x16", "w1"], ["mm1"]), node("Add", ["mm1", "x16"], ["s"]),
+            node("Relu", ["s"], ["r"]), node("MatMul", ["r", "w2"], ["mm2"]), node("Add", ["mm2", "r"], ["y"]),
+            node("Gemm", ["r", "w3", "b3"], ["g"], alpha=1.0, beta=1.0, transB=1), node("Add", ["g", "r"], ["z"]),
+            node("MatMul", ["r", "w2"], ["mm4"]), node("Add", ["mm4", "b3"], ["bm"]), node("Add", ["bm", "r"], ["t"]),
+            node("MatMul", ["r", "w2"], ["mm3"]), node("Add", ["mm3", "r"], ["v"]), cast("v", "u", F32)],
+           [vi("x", F32, [m, k])],
+           [vi("y", F16, [m, k]), vi("z", F16, [m, k]), vi("t", F16, [m, k]), vi("u", F32, [m, k])],
+           [fp16_values("w1", [_fp16_w(i) for i in range(k * k)], [k, k]),
+            fp16_values("w2", fine, [k, k]),
+            fp16_values("w3", fine, [k, k]),
+            fp16_values("b3", [_fp16_b(i) + ((i * 5) % 7 - 3) * 2.0 ** -5 for i in range(k)], [k])])
+
+
 def emit_fp16_family():
     emit_fp16_cast_roundtrip()
     emit_fp16_matmul_add()
@@ -1800,6 +1824,7 @@ def emit_fp16_family():
     emit_fp16_movement_carrier()
     emit_fp16_normalizations()
     emit_fp16_half_mlp()
+    emit_fp16_residual()
 
 
 def main():

@@ -2,6 +2,8 @@
 
 #include "SOFIE/quantization/frontend/ROperator_QuantBoundary.hxx"
 
+#include <algorithm>
+
 namespace SOFIE {
 
 namespace {
@@ -28,8 +30,15 @@ public:
       const auto &plan = fWorkflow.Plan();
       for (std::size_t reader : readers) {
          const ROperator *op = fView.Op(reader);
-         if (op == nullptr || plan.pinnedFloat.count(reader) != 0 || plan.absorbed.count(reader) != 0)
+         if (op == nullptr || plan.pinnedFloat.count(reader) != 0)
             return false;
+         if (plan.absorbed.count(reader) != 0) {
+            // An absorbed reader reads only side inputs from outside its chain, through the
+            // absorbing operator.
+            if (!AbsorberAccepts(reader, tensor, form))
+               return false;
+            continue;
+         }
          // A sole-reader encode onto the same grid accepts codes; Decide eliminates it.
          if (const auto *encode = dynamic_cast<const ROperator_QuantEncode *>(op)) {
             if (form == EQuantForm::Codes && readers.size() == 1 && !encode->IsOutputConstant() &&
@@ -70,6 +79,23 @@ public:
    }
 
 private:
+   // Returns whether the operator that absorbed `reader` takes `tensor`, one of its side inputs,
+   // in `form`.
+   bool AbsorberAccepts(std::size_t reader, const std::string &tensor, EQuantForm form) const
+   {
+      const auto &plan = fWorkflow.Plan();
+      const auto absorber = plan.absorbedBy.find(reader);
+      if (absorber == plan.absorbedBy.end())
+         return false;
+      const auto &sideInputs = plan.absorptions.at(absorber->second).sideInputs;
+      const auto it = std::find(sideInputs.begin(), sideInputs.end(), tensor);
+      if (it == sideInputs.end())
+         return false;
+      const auto ctx = Context(absorber->second);
+      const auto slot = ctx.op.InputCount() + static_cast<std::size_t>(it - sideInputs.begin());
+      return Contains(HandlerOf(absorber->second).AcceptedInputForms(ctx, slot), form);
+   }
+
    QuantWorkflowState &fWorkflow;
    const QuantGraphView &fView;
 };
@@ -99,7 +125,7 @@ void DecidePass::Run(QuantWorkflowState &workflow)
 
    // 1. Absorptions: an operator that computes a following chain itself becomes the producer
    //    of the chain's output; the steps below skip the chain.
-   std::map<std::size_t, QuantAbsorption> absorptions;
+   auto &absorptions = plan.absorptions;
    for (std::size_t index = 0; index < view.OperatorCount(); ++index) {
       if (view.Op(index) == nullptr || isBoundary(index) || plan.pinnedFloat.count(index) != 0 ||
           plan.absorbed.count(index) != 0)
@@ -113,6 +139,8 @@ void DecidePass::Run(QuantWorkflowState &workflow)
       if (!free)
          continue;
       plan.absorbed.insert(absorption->operators.begin(), absorption->operators.end());
+      for (auto member : absorption->operators)
+         plan.absorbedBy[member] = index;
       plan.producerOverride[absorption->output] = index;
       report.Record(Name(), view.Op(index)->Name(),
                     "absorbs " + std::to_string(absorption->operators.size()) + " operators up to " + absorption->output);
@@ -215,6 +243,9 @@ void DecidePass::Run(QuantWorkflowState &workflow)
          decision.absorption = it->second;
       for (std::size_t i = 0; i < ctx.op.InputCount(); ++i)
          decision.inputs.push_back(negotiation.Binding(ctx.op.Input(i)));
+      if (decision.absorption)
+         for (const auto &side : decision.absorption->sideInputs)
+            decision.inputs.push_back(negotiation.Binding(side));
       for (const auto &out : logicalOutputs(index))
          decision.outputs.push_back(negotiation.Binding(out));
       if (!decision.IsFloatOnly())

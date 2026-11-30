@@ -44,17 +44,22 @@ inline std::vector<double> ReadCodes(const QuantContext &ctx, const std::string 
 }
 
 // Epilogue an arithmetic operator absorbs after its single output `start`:
-//   [Encode -> Decode on one grid]  (the output's fake quant)   then
+//   [Add of a residual]             (with `residual` set: see below)   then
+//   [Encode -> Decode on one grid]  (the output's fake quant)          then
 //   Relu | Clip (constant bounds), possibly both,
-// each the sole reader of the previous tensor. Nothing is absorbed without a Relu or Clip:
-// a bare boundary pair is a form decision.
+// each the sole reader of the previous tensor. Nothing is absorbed without a residual, Relu or
+// Clip: a bare boundary pair is a form decision. The residual is the other operand of an Add
+// that reads `start` directly: a runtime tensor of the same shape, written before the absorbing
+// operator runs; it becomes the absorption's side input.
 struct AbsorbedEpilogue {
    QuantAbsorption absorption;
+   std::optional<std::string> residual;
    std::optional<QuantSpec> snap;
    bool relu = false;
    std::optional<std::pair<double, double>> clamp;
 };
-std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, const std::string &start);
+std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, const std::string &start,
+                                                       bool residual = false);
 
 // Returns the store plan for an absorbing operator's output: the absorbed steps, then the
 // decided form.

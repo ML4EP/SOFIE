@@ -558,6 +558,43 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
              graphOutputs.count(output) == 0;
    };
 
+   // A GEMM result read only by an Add of a runtime tensor, a residual, is not rounded either: the
+   // quantization workflow adds the residual in the GEMM epilogue and rounds the sum once (with a
+   // bias, cuBLASLt rounds the sum with the residual, then adds the bias and rounds again). A GEMM
+   // result is a bias-free MatMul (the parser fuses it and the Add into one Gemm with the residual
+   // as C), a Gemm node, or the bias Add of a MatMul that fuses into one. The residual must not
+   // itself be such a result, so that only one operand of the Add skips its rounding.
+   std::unordered_set<std::string> initializers;
+   for (const auto &initializer : graph.initializer())
+      initializers.insert(initializer.name());
+   std::unordered_set<std::string> gemmResults;
+   for (const auto &node : graph.node()) {
+      if (node.output_size() == 0)
+         continue;
+      const auto &output = node.output(0);
+      if (node.op_type() == "Gemm" || (node.op_type() == "MatMul" && !fusesIntoGemm(node, output)))
+         gemmResults.insert(output);
+      if (node.op_type() == "Add")
+         for (const auto &other : graph.node())
+            if (other.op_type() == "MatMul" && other.output_size() > 0 && fusesIntoGemm(other, other.output(0)) &&
+                std::find(node.input().begin(), node.input().end(), other.output(0)) != node.input().end())
+               gemmResults.insert(output);
+   }
+   std::unordered_set<std::string> residualSums;
+   for (const auto &node : graph.node()) {
+      if (node.op_type() != "Add" || node.input_size() != 2 || node.input(0) == node.input(1))
+         continue;
+      for (int i = 0; i < 2; ++i) {
+         const auto &product = node.input(i), &residual = node.input(1 - i);
+         if (gemmResults.count(product) != 0 && gemmResults.count(residual) == 0 &&
+             initializers.count(residual) == 0)
+            residualSums.insert(product);
+      }
+   }
+   auto addsResidual = [&](const std::string &output) {
+      return residualSums.count(output) != 0 && readers[output] == 1 && graphOutputs.count(output) == 0;
+   };
+
    std::vector<std::pair<int, int>> toRound;
    std::vector<bool> visited(graph.node_size(), false);
    for (bool progressed = true; progressed;) {
@@ -593,7 +630,7 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
             fp16.insert(output);
             // An output already renamed by a previous rewrite has its Cast behind it.
             const bool rounded = output.size() > 11 && output.compare(output.size() - 11, 11, "_sofie_fp32") == 0;
-            if (!rounded && !fusesIntoGemm(node, output) &&
+            if (!rounded && !fusesIntoGemm(node, output) && !addsResidual(output) &&
                 (kMovesFp16Codes.count(op) == 0 || graphOutputs.count(output) != 0))
                toRound.emplace_back(n, o);
          }

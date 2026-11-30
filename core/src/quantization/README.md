@@ -162,7 +162,20 @@ What each arithmetic family lowers:
   unscaled fp16 outputs by one `matmulFp16Fp16` call that adds the fp16 bias and Relu in
   float and rounds once, as ONNX Runtime's Gemm does (only when that is exact: alpha 1 and a
   bias fp16 holds unchanged); everything else runs the int32 / float accumulator through a
-  SOFIE epilogue kernel.
+  SOFIE epilogue kernel. An fp16 GEMM also adds a residual (a runtime tensor of its output's
+  shape) in its epilogue, and the parser leaves the GEMM result unrounded before it: a bias-free
+  MatMul and its Add become one Gemm with the residual as C, and a Gemm with a bias absorbs the
+  Add that follows it, which reads the residual as a side input. The fused call reads the residual
+  as C with beta 1. Bias-free, the sum is rounded once. With a bias, cuBLASLt rounds the sum with
+  the residual to half, then adds the bias and rounds again (ONNX Runtime rounds after the bias,
+  then after the residual). The fused call is taken only for plain fp16 codes outputs (alpha 1, a
+  bias fp16 holds, the residual codes on the output's grid); otherwise the epilogue kernel adds
+  bias and residual in double and rounds once, or not at all for a float output, so the same model
+  can round differently depending on the output form. One rounding is within half an fp16 step
+  of the exact result. Two roundings are not bounded by a step of the result: the first rounds at
+  the magnitude of sum + residual, and when the bias cancels most of it that error is several
+  steps of the smaller result (ONNX Runtime's order has the same weakness, with the residual
+  cancelling).
 - **Conv**: signed int8, E4M3 or fp16 input and weight. im2col into code columns plus a
   strided-batched sofieBLAS matmul when the weight is symmetric, the conv is not depthwise and
   the column buffer stays under 256 MiB; a direct SOFIE kernel otherwise. The choice is made at

@@ -10,23 +10,28 @@ const QuantGemmTraits kInt8Traits{
    EQuantGemmFamily::Int8, "int8", ETensorType::INT8, ETensorType::INT32,
    /*kAlignment=*/4,       /*nAlignment=*/4,
    /*integerAccumulate=*/true, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
-   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*requiresOcpFloat8=*/false};
+   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*addsResidual=*/false,
+   /*requiresOcpFloat8=*/false};
 
 const QuantGemmTraits kE4M3Traits{
    EQuantGemmFamily::E4M3, "e4m3", ETensorType::FLOAT8E4M3FN, ETensorType::FLOAT,
    /*kAlignment=*/16,      /*nAlignment=*/4,
    /*integerAccumulate=*/false, /*scalesInLibrary=*/true, /*fusedCodesOutput=*/false,
-   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*requiresOcpFloat8=*/true};
+   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*addsResidual=*/false,
+   /*requiresOcpFloat8=*/true};
 
 // fp32 accumulation, as ONNX Runtime's fp16 GEMMs; the operand scales (1 for native fp16) are
 // folded into the epilogue. The fused call adds an fp16 bias and Relu in float and rounds to
-// fp16 once, as ONNX Runtime's Gemm does. Alignment 8 (16 bytes) only selects the tensor-core
+// fp16 once, as ONNX Runtime's Gemm does. A residual is added as C from its own buffer with
+// beta 1: without a bias the sum is rounded once; with one, cuBLASLt rounds the sum with the
+// residual before adding the bias. Alignment 8 (16 bytes) only selects the tensor-core
 // kernels.
 const QuantGemmTraits kFp16Traits{
    EQuantGemmFamily::Fp16, "fp16", ETensorType::FLOAT16, ETensorType::FLOAT,
    /*kAlignment=*/8,       /*nAlignment=*/8,
    /*integerAccumulate=*/false, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
-   /*fusedBiasType=*/ETensorType::FLOAT16, /*fusedExactOnly=*/true, /*requiresOcpFloat8=*/false};
+   /*fusedBiasType=*/ETensorType::FLOAT16, /*fusedExactOnly=*/true, /*addsResidual=*/true,
+   /*requiresOcpFloat8=*/false};
 
 // Narrower signed grids (int2..int7) also store int8 values and would multiply exactly on these
 // kernels; they are not selected yet because no test covers them.
@@ -121,6 +126,8 @@ std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGe
    const std::string dims = "'t', 'n', " + c.m + ", " + c.n + ", " + c.k;
    switch (traits.family) {
    case EQuantGemmFamily::Int8: {
+      if (!f.residual.empty())
+         break;
       const std::string bias = f.bias.empty() ? "static_cast<float const *>(nullptr)" : f.bias;
       if (c.batched)
          return "blas.int8MatmulStridedBatched(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.strideA + "LL, " +
@@ -137,12 +144,16 @@ std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGe
          break;
       const std::string bias =
          f.bias.empty() ? "static_cast<" + kBlasType + "Fp16Type const *>(nullptr)" : Fp16(f.bias);
+      // A residual is C, read from its own buffer with beta 1; D is the output.
+      const std::string beta = f.residual.empty() ? "0.0f" : "1.0f";
+      const std::string output =
+         (f.residual.empty() ? "" : Fp16(f.residual) + ", ") + Fp16(c.d, /*writable=*/true);
       if (c.batched)
          return "blas.matmulFp16Fp16StridedBatched(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + c.strideA +
-                "LL, " + Fp16(c.b) + ", " + c.strideB + "LL, 0.0f, " + bias + ", " + Fp16(c.d, /*writable=*/true) + ", " +
+                "LL, " + Fp16(c.b) + ", " + c.strideB + "LL, " + beta + ", " + bias + ", " + output + ", " +
                 c.strideD + "LL, " + std::to_string(c.batch) + ", " + f.epilogue + ")";
-      return "blas.matmulFp16Fp16(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + Fp16(c.b) + ", 0.0f, " +
-             bias + ", " + Fp16(c.d, /*writable=*/true) + ", " + f.epilogue + ")";
+      return "blas.matmulFp16Fp16(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + Fp16(c.b) + ", " + beta +
+             ", " + bias + ", " + output + ", " + f.epilogue + ")";
    }
    case EQuantGemmFamily::E4M3: break;
    }
