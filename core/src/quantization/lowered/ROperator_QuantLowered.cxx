@@ -23,17 +23,32 @@ QuantStorePlan QuantStorePlan::For(const QuantBinding &binding)
 }
 
 std::string QuantStorePlan::Statements(const std::string &valueVar, const std::string &dest,
-                                       const std::string &indent) const
+                                       const std::string &indent, const std::string &residualElement) const
 {
    std::string out;
-   if (snapBefore)
-      out += indent + valueVar + " = " + QuantDecodeExpression(*snapBefore, QuantEncodeExpression(*snapBefore, valueVar)) + ";\n";
-   if (relu)
-      out += indent + valueVar + " = " + valueVar + " < 0.0 ? 0.0 : " + valueVar + ";\n";
-   if (clamp)
-      out += indent + valueVar + " = " + valueVar + " < " + ExactDoubleLiteral(clamp->first) + " ? " +
-             ExactDoubleLiteral(clamp->first) + " : (" + valueVar + " > " + ExactDoubleLiteral(clamp->second) + " ? " +
-             ExactDoubleLiteral(clamp->second) + " : " + valueVar + ");\n";
+   for (const auto &step : steps) {
+      switch (step.kind) {
+      case QuantEpilogueStep::Kind::Snap:
+         out += indent + valueVar + " = " + QuantDecodeExpression(*step.spec, QuantEncodeExpression(*step.spec, valueVar)) +
+                ";\n";
+         break;
+      case QuantEpilogueStep::Kind::Relu:
+         out += indent + valueVar + " = " + valueVar + " < 0.0 ? 0.0 : " + valueVar + ";\n";
+         break;
+      case QuantEpilogueStep::Kind::Clamp: {
+         const std::string lo = ExactDoubleLiteral(step.bounds.first), hi = ExactDoubleLiteral(step.bounds.second);
+         out += indent + valueVar + " = " + valueVar + " < " + lo + " ? " + lo + " : (" + valueVar + " > " + hi + " ? " +
+                hi + " : " + valueVar + ");\n";
+         break;
+      }
+      case QuantEpilogueStep::Kind::Residual:
+         if (residualElement.empty())
+            throw std::logic_error("SOFIE quantization: a residual step in a kernel without a residual operand");
+         out += indent + valueVar + " = " + valueVar + " + " + ExactDoubleLiteral(step.residualScale) + " * " +
+                QuantLoadExpression(step.residual, residualElement) + ";\n";
+         break;
+      }
+   }
    switch (form) {
    case EQuantForm::Codes:
       out += indent + dest + " = static_cast<std::remove_reference_t<decltype(" + dest + ")>>(" +
@@ -50,9 +65,17 @@ std::string QuantStorePlan::Statements(const std::string &valueVar, const std::s
    return out;
 }
 
+const QuantEpilogueStep *QuantStorePlan::Residual() const
+{
+   for (const auto &step : steps)
+      if (step.kind == QuantEpilogueStep::Kind::Residual)
+         return &step;
+   return nullptr;
+}
+
 bool QuantStorePlan::IsPlainCodes(ETensorType type) const
 {
-   if (form != EQuantForm::Codes || !spec || clamp)
+   if (form != EQuantForm::Codes || !spec)
       return false;
    // Unscaled fp16: the epilogue's float-to-half conversion (nearest even, overflow to infinity)
    // is EncodeFp16Scaled with scale 1.
@@ -61,7 +84,11 @@ bool QuantStorePlan::IsPlainCodes(ETensorType type) const
    if (!unscaledFp16 && !IsFullRangeIntegerGrid(*spec, type))
       return false;
    // The encode re-snaps an absorbed pair on the same grid; a pair on another grid needs a separate snap.
-   return !snapBefore || SameGrid(*snapBefore, *spec);
+   for (const auto &step : steps)
+      if (step.kind != QuantEpilogueStep::Kind::Relu &&
+          !(step.kind == QuantEpilogueStep::Kind::Snap && SameGrid(*step.spec, *spec)))
+         return false;
+   return true;
 }
 
 } // namespace SOFIE

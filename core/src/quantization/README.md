@@ -176,14 +176,25 @@ What each arithmetic family lowers:
   the magnitude of sum + residual, and when the bias cancels most of it that error is several
   steps of the smaller result (ONNX Runtime's order has the same weakness, with the residual
   cancelling).
+  An int8 GEMM adds a residual the same way: the Gemm's C, or an absorbed Add of a residual that
+  is computed before the GEMM runs. ONNX Runtime's QDQ models put a Q/DQ pair between the GEMM
+  and the Add, and SOFIE keeps it: the epilogue kernel rounds and saturates on that pair's grid,
+  adds the decoded residual and stores, all in double, so the result is the fake-quant chain's.
+  When nothing comes between them, one int8-output call computes
+  `round(alpha * acc + beta * C + offset)` in float with the residual codes as C, beta = sR / sY,
+  and the residual's zero point in the offset (-sR * zR / sY). An exact tie of that float sum may
+  then round either way.
 - **Conv**: signed int8, E4M3 or fp16 input and weight. im2col into code columns plus a
   strided-batched sofieBLAS matmul when the weight is symmetric, the conv is not depthwise and
   the column buffer stays under 256 MiB; a direct SOFIE kernel otherwise. The choice is made at
   code generation. The window is padded to the vendor alignment so the fast kernels stay usable.
 - **Elementwise / Gather**: generated kernels decoding and encoding per element.
 
-Every arithmetic handler absorbs a following `[Encode → Decode on one grid]`, then `Relu`
-and/or `Clip` with constant bounds, into its store (`AbsorbedEpilogue`, `QuantStorePlan`).
+Every arithmetic handler absorbs a following chain of single-reader steps into its store
+(`AbsorbedEpilogue`, `QuantStorePlan`): `Encode → Decode` on one grid (a snap), `Relu`, `Clip`
+with constant bounds, a `Reshape` (it moves no element), and for the GEMM families with a
+residual, one `Add` of a residual. The store applies them in graph order. The chain ends at its
+last `Relu`, `Clip` or `Add`: a trailing boundary pair is left to the form decision.
 
 A boundary the workflow keeps as a kernel still joins SOFIE's elementwise fusion when it is
 per-tensor: a single-reader chain such as `Clip → Encode → Decode` becomes one kernel instead of

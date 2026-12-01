@@ -6,11 +6,13 @@ namespace SOFIE {
 
 namespace {
 
+// int32 accumulation. The fused call scales, adds a float bias and a residual (int8 codes as C,
+// times beta) in float, and rounds to int8 once.
 const QuantGemmTraits kInt8Traits{
    EQuantGemmFamily::Int8, "int8", ETensorType::INT8, ETensorType::INT32,
    /*kAlignment=*/4,       /*nAlignment=*/4,
    /*integerAccumulate=*/true, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
-   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*addsResidual=*/false,
+   /*fusedBiasType=*/ETensorType::FLOAT, /*fusedExactOnly=*/false, /*addsResidual=*/true,
    /*requiresOcpFloat8=*/false};
 
 const QuantGemmTraits kE4M3Traits{
@@ -22,9 +24,9 @@ const QuantGemmTraits kE4M3Traits{
 
 // fp32 accumulation, as ONNX Runtime's fp16 GEMMs; the operand scales (1 for native fp16) are
 // folded into the epilogue. The fused call adds an fp16 bias and Relu in float and rounds to
-// fp16 once, as ONNX Runtime's Gemm does. A residual is added as C from its own buffer with
-// beta 1: without a bias the sum is rounded once; with one, cuBLASLt rounds the sum with the
-// residual before adding the bias. Alignment 8 (16 bytes) only selects the tensor-core
+// fp16 once, as ONNX Runtime's Gemm does. A residual is added as C from its own buffer: without
+// a bias the sum is rounded once; with one, cuBLASLt rounds the sum with the residual before
+// adding the bias. Alignment 8 (16 bytes) only selects the tensor-core
 // kernels.
 const QuantGemmTraits kFp16Traits{
    EQuantGemmFamily::Fp16, "fp16", ETensorType::FLOAT16, ETensorType::FLOAT,
@@ -126,26 +128,27 @@ std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGe
    const std::string dims = "'t', 'n', " + c.m + ", " + c.n + ", " + c.k;
    switch (traits.family) {
    case EQuantGemmFamily::Int8: {
-      if (!f.residual.empty())
-         break;
       const std::string bias = f.bias.empty() ? "static_cast<float const *>(nullptr)" : f.bias;
+      // A residual is C, read from its own buffer times beta; D is the output.
+      const std::string residual = f.residual.empty() ? "" : f.beta + ", ";
+      const std::string output = (f.residual.empty() ? "" : f.residual + ", ") + c.d;
       if (c.batched)
          return "blas.int8MatmulStridedBatched(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.strideA + "LL, " +
-                c.b + ", " + c.strideB + "LL, " + bias + ", " + c.d + ", " + c.strideD + "LL, " +
+                c.b + ", " + c.strideB + "LL, " + residual + bias + ", " + output + ", " + c.strideD + "LL, " +
                 std::to_string(c.batch) + ", " + f.epilogue + ")";
       if (!f.alphaVector.empty())
-         return "blas.int8MatmulVectorAlpha(" + dims + ", " + f.alphaVector + ", " + c.a + ", " + c.b + ", " + bias +
-                ", " + c.d + ", " + f.epilogue + ")";
-      return "blas.int8Matmul(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.b + ", " + bias + ", " + c.d + ", " +
-             f.epilogue + ")";
+         return "blas.int8MatmulVectorAlpha(" + dims + ", " + f.alphaVector + ", " + c.a + ", " + c.b + ", " +
+                residual + bias + ", " + output + ", " + f.epilogue + ")";
+      return "blas.int8Matmul(" + dims + ", " + f.alpha + ", " + c.a + ", " + c.b + ", " + residual + bias + ", " +
+             output + ", " + f.epilogue + ")";
    }
    case EQuantGemmFamily::Fp16: {
       if (!f.alphaVector.empty())
          break;
       const std::string bias =
          f.bias.empty() ? "static_cast<" + kBlasType + "Fp16Type const *>(nullptr)" : Fp16(f.bias);
-      // A residual is C, read from its own buffer with beta 1; D is the output.
-      const std::string beta = f.residual.empty() ? "0.0f" : "1.0f";
+      // A residual is C, read from its own buffer times beta; D is the output.
+      const std::string beta = f.residual.empty() ? "0.0f" : f.beta;
       const std::string output =
          (f.residual.empty() ? "" : Fp16(f.residual) + ", ") + Fp16(c.d, /*writable=*/true);
       if (c.batched)

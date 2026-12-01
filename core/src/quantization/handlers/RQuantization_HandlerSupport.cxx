@@ -3,7 +3,10 @@
 #include "SOFIE/ROperator_BasicBinary.hxx"
 #include "SOFIE/ROperator_Clip.hxx"
 #include "SOFIE/ROperator_Relu.hxx"
+#include "SOFIE/ROperator_Reshape.hxx"
 #include "SOFIE/quantization/frontend/ROperator_QuantBoundary.hxx"
+
+#include <stdexcept>
 
 namespace SOFIE {
 
@@ -20,12 +23,11 @@ const ROperator *SoleReader(const QuantContext &ctx, const std::string &tensor, 
    return graph.Op(index);
 }
 
-// Returns the residual when the sole reader of `tensor` (at `index`) is an Add of `tensor` and a
-// runtime tensor of the same shape that is written before the operator in `ctx` runs.
-std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const std::string &tensor, std::size_t &index)
+// Returns the residual when `add` is an Add of `tensor` and a runtime tensor of the same shape
+// that is written before the operator in `ctx` runs.
+std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const ROperator *reader, const std::string &tensor)
 {
-   const auto *add =
-      dynamic_cast<const ROperator_BasicBinary<float, EBasicBinaryOperator::Add> *>(SoleReader(ctx, tensor, index));
+   const auto *add = dynamic_cast<const ROperator_BasicBinary<float, EBasicBinaryOperator::Add> *>(reader);
    if (add == nullptr)
       return std::nullopt;
    const auto inputs = add->GetOpInputTensors();
@@ -45,66 +47,71 @@ std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const std::str
 std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, const std::string &start,
                                                        bool residual)
 {
-   AbsorbedEpilogue head;
-   std::string headTensor = start;
+   AbsorbedEpilogue chain;
+   std::optional<AbsorbedEpilogue> absorbed;
+   std::string tensor = start;
    std::size_t index = 0;
-   if (residual) {
-      if (auto other = ResidualOfAdd(ctx, start, index)) {
-         head.residual = *other;
-         head.absorption.operators.push_back(index);
-         head.absorption.sideInputs.push_back(*other);
-         headTensor = std::string(ctx.Graph().Op(index)->GetOpOutputTensors()[0]);
-      }
-   }
-   // The residual Add alone, for when the rest of the chain has no Relu or Clip.
-   auto withHead = [&]() -> std::optional<AbsorbedEpilogue> {
-      if (!head.residual)
-         return std::nullopt;
-      head.absorption.output = headTensor;
-      return head;
-   };
-   AbsorbedEpilogue epilogue = head;
-   std::string tensor = headTensor;
-
-   // The output's own fake quant: an encode read only by a decode on the same grid.
-   if (const auto *encode = dynamic_cast<const ROperator_QuantEncode *>(SoleReader(ctx, tensor, index))) {
-      const std::size_t encodeIndex = index;
-      const auto *decode = dynamic_cast<const ROperator_QuantDecode *>(SoleReader(ctx, encode->GetOutputTensor(), index));
-      if (encode->IsView() || decode == nullptr || decode->IsView() || !SameGrid(encode->GetSpec(), decode->GetSpec()))
-         return withHead();
-      epilogue.snap = encode->GetSpec();
-      epilogue.absorption.operators.push_back(encodeIndex);
-      epilogue.absorption.operators.push_back(index);
-      tensor = decode->GetOutputTensor();
-   }
-
-   for (int step = 0; step < 2; ++step) {
-      const ROperator *reader = SoleReader(ctx, tensor, index);
-      if (const auto *relu = dynamic_cast<const ROperator_Relu<float> *>(reader); relu != nullptr && !epilogue.relu) {
-         epilogue.relu = true;
+   for (const ROperator *reader = SoleReader(ctx, tensor, index); reader != nullptr;
+        reader = SoleReader(ctx, tensor, index)) {
+      bool ends = true;   // the chain may end after this step
+      if (const auto *reshape = dynamic_cast<const ROperator_Reshape *>(reader)) {
+         ends = false;
+         chain.absorption.operators.push_back(index);
+         tensor = reshape->GetOutputTensor();
+      } else if (const auto *encode = dynamic_cast<const ROperator_QuantEncode *>(reader)) {
+         // A boundary pair: an encode read only by a decode on the same grid.
+         const std::size_t encodeIndex = index;
+         const auto *decode =
+            dynamic_cast<const ROperator_QuantDecode *>(SoleReader(ctx, encode->GetOutputTensor(), index));
+         if (encode->IsView() || decode == nullptr || decode->IsView() || !SameGrid(encode->GetSpec(), decode->GetSpec()))
+            break;
+         ends = false;
+         chain.steps.push_back(QuantEpilogueStep::Snap(encode->GetSpec()));
+         chain.absorption.operators.push_back(encodeIndex);
+         chain.absorption.operators.push_back(index);
+         tensor = decode->GetOutputTensor();
+      } else if (dynamic_cast<const ROperator_Relu<float> *>(reader) != nullptr) {
+         chain.steps.push_back(QuantEpilogueStep::Relu());
+         chain.absorption.operators.push_back(index);
+         tensor = std::string(reader->GetOpOutputTensors()[0]);
       } else if (const auto *clip = dynamic_cast<const ROperator_Clip<float> *>(reader);
-                 clip != nullptr && !epilogue.clamp && clip->ClipBoundsAreConstant()) {
-         epilogue.clamp = std::make_pair(static_cast<double>(clip->ClipMin()), static_cast<double>(clip->ClipMax()));
+                 clip != nullptr && clip->ClipBoundsAreConstant()) {
+         chain.steps.push_back(QuantEpilogueStep::Clamp(clip->ClipMin(), clip->ClipMax()));
+         chain.absorption.operators.push_back(index);
+         tensor = std::string(reader->GetOpOutputTensors()[0]);
+      } else if (auto other = residual && chain.absorption.sideInputs.empty() ? ResidualOfAdd(ctx, reader, tensor)
+                                                                              : std::nullopt) {
+         QuantBinding side;
+         side.tensor = *other;
+         chain.steps.push_back(QuantEpilogueStep::Residual(side));
+         chain.absorption.operators.push_back(index);
+         chain.absorption.sideInputs.push_back(*other);
+         tensor = std::string(reader->GetOpOutputTensors()[0]);
       } else {
          break;
       }
-      epilogue.absorption.operators.push_back(index);
-      tensor = std::string(reader->GetOpOutputTensors()[0]);
+      if (ends) {
+         chain.absorption.output = tensor;
+         absorbed = chain;
+      }
    }
-   if (!epilogue.relu && !epilogue.clamp)
-      return withHead();
-   epilogue.absorption.output = tensor;
-   return epilogue;
+   return absorbed;
 }
 
-QuantStorePlan StorePlanFor(const QuantBinding &output, const std::optional<AbsorbedEpilogue> &epilogue)
+QuantStorePlan StorePlanFor(const QuantBinding &output, const std::optional<AbsorbedEpilogue> &epilogue,
+                            const std::vector<QuantBinding> &sideInputs)
 {
    auto plan = QuantStorePlan::For(output);
-   if (epilogue) {
-      plan.snapBefore = epilogue->snap;
-      plan.relu = epilogue->relu;
-      plan.clamp = epilogue->clamp;
-   }
+   if (!epilogue)
+      return plan;
+   plan.steps = epilogue->steps;
+   std::size_t side = 0;
+   for (auto &step : plan.steps)
+      if (step.kind == QuantEpilogueStep::Kind::Residual) {
+         if (side >= sideInputs.size())
+            throw std::logic_error("SOFIE quantization: an absorbed residual without a decided binding");
+         step.residual = sideInputs[side++];
+      }
    return plan;
 }
 

@@ -12,10 +12,10 @@
 //             (full-range int8, or unscaled fp16; per-channel weights use int8MatmulVectorAlpha)
 //   unfused:  the family's accumulate call (int8 -> int32, e4m3 -> float with the A/B scales as
 //             device scalars), then the epilogue kernel
-// The epilogue kernel computes v = scale * (acc - zpX * colsum[n]) + bias[n] in double, or
-// with a residual (families with addsResidual: the Gemm's C, or an absorbed Add's other operand)
-// v = ... + beta * residual[idx], and stores it through the QuantStorePlan. The fused call reads
-// the residual as its C.
+// The epilogue kernel computes v = scale * (acc - zpX * colsum[n]) + bias[n] in double and
+// stores it through the QuantStorePlan, whose steps may add a residual (families with
+// addsResidual: the Gemm's C, or an absorbed Add's other operand) at residual[idx]. The fused
+// call reads the residual as its C, times fusedBeta.
 
 #include "SOFIE/quantization/lowered/ROperator_QuantLowered.hxx"
 #include "SOFIE/quantization/lowered/RQuantization_GemmFamily.hxx"
@@ -35,12 +35,11 @@ struct QuantizedDenseLinearConfig {
    std::int64_t inputZeroPoint = 0;
    std::string columnSums;        // Weight column sums, int32 [N]; set when inputZeroPoint != 0
    std::string bias;              // beta * bias, float [N]
-   QuantBinding residual;         // Residual of Y's shape; empty tensor when none
-   double residualScale = 1.0;    // Gemm beta for a residual C; 1 for an absorbed Add
-   QuantStorePlan store;
+   QuantStorePlan store;          // May add a residual of Y's shape (see QuantStorePlan::Residual)
    // Fused codes-output path; an empty fusedEpilogue disables it.
    std::string fusedEpilogue;     // "Epilogue::Default" / "Bias" / "Relu" / "ReluBias"
    double fusedAlpha = 1.0;       // Per-tensor alpha*sX*sW/sY
+   double fusedBeta = 1.0;        // Residual scale in output units: its step's scale*sR/sY
    std::string fusedAlphaVector;  // Per-channel alpha*sX*sW[n]/sY, float [N]
    std::string fusedBias;         // Output-unit bias with zero-point correction, [N] of the
                                   // family's fusedBiasType
@@ -52,7 +51,12 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
    QuantizedDenseLinearConfig fC;
 
    const QuantGemmTraits &Traits() const { return GemmTraits(fC.family); }
-
+   // Returns the residual's tensor, or an empty name.
+   std::string ResidualTensor() const
+   {
+      const auto *step = fC.store.Residual();
+      return step ? step->residual.tensor : std::string();
+   }
 
    // Returns the call's operands with D = `d`: W as A and X as B, batched over the leading dims.
    QuantGemmCall Call(const std::string &d) const
@@ -85,8 +89,10 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
       if (!fC.fusedBias.empty())
          fused.bias = Ptr(fC.fusedBias);
       fused.epilogue = fC.fusedEpilogue;
-      if (!fC.residual.tensor.empty())
-         fused.residual = Ptr(fC.residual.tensor);
+      if (!ResidualTensor().empty()) {
+         fused.residual = Ptr(ResidualTensor());
+         fused.beta = FloatLiteral(fC.fusedBeta);
+      }
       return QuantGemmFusedCodesCall(Traits(), Call(Ptr(fC.y)), fused);
    }
 
@@ -98,9 +104,11 @@ public:
       fKind = OperatorKind::QUANTIZED_GEMM;
       fInputTensorNames = {fC.x, fC.w};
       for (const auto *t : {&fC.weightScales, &fC.columnSums, &fC.bias, &fC.fusedAlphaVector, &fC.fusedBias,
-                            &fC.scaleX, &fC.scaleW, &fC.residual.tensor})
+                            &fC.scaleX, &fC.scaleW})
          if (!t->empty())
             fInputTensorNames.push_back(*t);
+      if (!ResidualTensor().empty())
+         fInputTensorNames.push_back(ResidualTensor());
       fOutputTensorNames = {fC.y};
       if (!fC.accumulator.empty())
          fOutputTensorNames.push_back(fC.accumulator);
@@ -114,7 +122,7 @@ public:
       const std::string n = std::to_string(fC.N);
       std::string op = "\n//------ QUANTIZED_DENSE_EPILOGUE_KERNEL_ALPAKA " + opName + "\n";
       op += SP + "struct QuantizedDenseEpilogueKernel_" + opName + " {\n";
-      const bool hasResidual = !fC.residual.tensor.empty();
+      const bool hasResidual = !ResidualTensor().empty();
       op += SP + SP + "template<typename TAcc, typename TA, typename TS, typename TC, typename TB, " +
             (hasResidual ? "typename TR, " : "") + "typename TOut>\n";
       op += SP + SP + "ALPAKA_FN_ACC void operator()(TAcc const & acc, TA const * accumulator, TS const * scales, "
@@ -129,12 +137,8 @@ public:
       const std::string scale = fC.weightScales.empty() ? ExactDoubleLiteral(fC.scale)
                                                         : "static_cast<double>(scales[col])";
       op += SP + SP + SP + "double v = " + scale + " * " + sum +
-            (fC.bias.empty() ? "" : " + static_cast<double>(bias[col])") +
-            (hasResidual ? " + " + ExactDoubleLiteral(fC.residualScale) + " * " +
-                              QuantLoadExpression(fC.residual, "residual[idx]")
-                         : "") +
-            ";\n";
-      op += fC.store.Statements("v", "y[idx]", SP + SP + SP);
+            (fC.bias.empty() ? "" : " + static_cast<double>(bias[col])") + ";\n";
+      op += fC.store.Statements("v", "y[idx]", SP + SP + SP, hasResidual ? "residual[idx]" : "");
       op += SP + SP + "}\n" + SP + "};\n";
       return op;
    }
@@ -163,7 +167,7 @@ public:
          Launch1D(opName, "quantizedDenseEpilogueKernel_" + opName, elements,
                   Ptr(fC.accumulator) + ", " + OrNull(fC.weightScales, "float") + ", " +
                      OrNull(fC.columnSums, "std::int32_t") + ", " + OrNull(fC.bias, "float") + ", " +
-                     (fC.residual.tensor.empty() ? "" : Ptr(fC.residual.tensor) + ", ") + Ptr(fC.y));
+                     (ResidualTensor().empty() ? "" : Ptr(ResidualTensor()) + ", ") + Ptr(fC.y));
       return out + unfused;
    }
 };

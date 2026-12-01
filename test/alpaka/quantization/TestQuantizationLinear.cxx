@@ -23,6 +23,7 @@
 #include "ONNX_QDQ_QuantMLP_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_ReshapeGemm_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_ResidualAdd_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_ResidualBlock_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantGemm_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMul_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMul_Relu_FromONNX_GPU_ALPAKA.hxx"
@@ -273,6 +274,62 @@ TEST_F(QuantizationAlpakaTest, QdqResidualAddMatchesExactReference)
    auto input_d = ToDevice(input);
    SOFIE_ONNX_QDQ_ResidualAdd::Session<Gpu> model("ONNX_QDQ_ResidualAdd_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, expected.size(), input_d), expected, "quantized dense -> residual Add");
+}
+
+// Two int8 residual blocks (emit_onnx_qdq_residualblock), each folded into its GEMM.
+// y: Gemm + bias -> Q/DQ on 1/32 -> Add xdq -> Relu -> Q/DQ on 1/16, in the epilogue kernel,
+//    which keeps the rounding and saturation on 1/32; the weights make that matter.
+// zq: MatMul + rdq (zero point 3) -> Q on 1/16, one int8 GEMM with beta 1/2; float arithmetic, so
+//    an exact tie may round either way.
+TEST_F(QuantizationAlpakaTest, QdqResidualBlockFoldsIntoTheGemm)
+{
+   constexpr std::size_t M = 16, K = 32, N = 32;
+   constexpr double kIn = 1.0 / 64, kW = 1.0 / 128, kRes = 1.0 / 32, kMid = 1.0 / 32, kOut = 1.0 / 16;
+   constexpr int kResZeroPoint = 3;
+   std::vector<float> x(M * K);
+   for (std::size_t i = 0; i < x.size(); ++i)
+      x[i] = static_cast<float>((static_cast<int>(i * 13 + 5) % 97) - 48) * 0.03125f;
+   auto w1 = [](std::size_t n, std::size_t k) { return static_cast<int>((n * K + k) * 7 % 61) - 30; };
+   auto w2 = [](std::size_t k, std::size_t n) { return static_cast<int>((k * N + n) * 11 % 29) - 14; };
+   auto b1 = [](std::size_t n) { return (static_cast<double>(n % 7) - 3.0) / 512.0; };
+
+   std::vector<float> y(M * N);
+   std::vector<std::int8_t> zLow(M * N), zHigh(M * N);
+   std::size_t midMatters = 0, ties = 0;
+   for (std::size_t m = 0; m < M; ++m)
+      for (std::size_t n = 0; n < N; ++n) {
+         long acc1 = 0, acc2 = 0;
+         for (std::size_t k = 0; k < K; ++k) {
+            const int xq = EncodeInt8(x[m * K + k], kIn);
+            acc1 += xq * w1(n, k);
+            acc2 += xq * w2(k, n);
+         }
+         const std::size_t i = m * N + n;
+         const double skip = EncodeInt8(x[i], kIn) * kIn;
+         const double g = kIn * kW * static_cast<double>(acc1) + b1(n);
+         y[i] = FakeQuantInt8(std::max(FakeQuantInt8(g, kMid) + skip, 0.0), kOut);
+         midMatters += y[i] != FakeQuantInt8(std::max(g + skip, 0.0), kOut);
+         const double residual = (EncodeAffine(x[i], kRes, kResZeroPoint) - kResZeroPoint) * kRes;
+         const double z = (kIn * kW * static_cast<double>(acc2) + residual) / kOut;
+         const bool tie = z - std::floor(z) == 0.5;
+         ties += tie;
+         zLow[i] = static_cast<std::int8_t>(Clamp(tie ? std::floor(z) : std::nearbyint(z), -128, 127));
+         zHigh[i] = static_cast<std::int8_t>(Clamp(tie ? std::ceil(z) : std::nearbyint(z), -128, 127));
+      }
+   // Dropping the Q/DQ on 1/32 would change some of y.
+   EXPECT_GT(midMatters, 0u);
+
+   auto x_d = ToDevice(x);
+   SOFIE_ONNX_QDQ_ResidualBlock::Session<Gpu> model("ONNX_QDQ_ResidualBlock_FromONNX_GPU_ALPAKA.dat");
+   auto outputs = model.infer(x_d);
+   ExpectExact(ReadBack<float>(std::get<0>(outputs), M * N), y, "Gemm, Q/DQ, residual Add, Relu in one epilogue");
+   const auto zq = ReadBack<std::int8_t>(std::get<1>(outputs), M * N);
+   for (std::size_t i = 0; i < zq.size(); ++i)
+      EXPECT_TRUE(zq[i] == zLow[i] || zq[i] == zHigh[i])
+         << "MatMul + residual in one int8 GEMM at " << i << ": got " << int(zq[i]) << ", expected " << int(zLow[i])
+         << (zLow[i] != zHigh[i] ? " or " + std::to_string(zHigh[i]) : std::string());
+   std::cout << "residual block: " << midMatters << " outputs need the rounding on 1/32, " << ties
+             << " ties in the one-call block\n";
 }
 
 // ---- int8 dense variants -----------------------------------------------------------------------

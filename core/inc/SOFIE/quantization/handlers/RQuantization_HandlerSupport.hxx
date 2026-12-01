@@ -43,27 +43,27 @@ inline std::vector<double> ReadCodes(const QuantContext &ctx, const std::string 
    return ReadCodes(MutableModel(ctx), tensor);
 }
 
-// Epilogue an arithmetic operator absorbs after its single output `start`:
-//   [Add of a residual]             (with `residual` set: see below)   then
-//   [Encode -> Decode on one grid]  (the output's fake quant)          then
-//   Relu | Clip (constant bounds), possibly both,
-// each the sole reader of the previous tensor. Nothing is absorbed without a residual, Relu or
-// Clip: a bare boundary pair is a form decision. The residual is the other operand of an Add
-// that reads `start` directly: a runtime tensor of the same shape, written before the absorbing
-// operator runs; it becomes the absorption's side input.
+// Epilogue an arithmetic operator absorbs after its single output `start`: a chain of steps,
+// each the sole reader of the previous tensor, in any order:
+//   Encode -> Decode on one grid (a snap) | Relu | Clip (constant bounds) |
+//   Reshape (moves no element, so the flat index is unchanged) |
+//   Add of a residual (with `residual` set; at most one),
+// applied in graph order by the store. The chain ends at its last Relu, Clip or residual Add, so
+// nothing is absorbed without one: a trailing boundary pair is a form decision. The residual is
+// the other operand of an Add, a runtime tensor of the same shape written before the absorbing
+// operator runs; it becomes the absorption's side input, and its step names the tensor.
 struct AbsorbedEpilogue {
    QuantAbsorption absorption;
-   std::optional<std::string> residual;
-   std::optional<QuantSpec> snap;
-   bool relu = false;
-   std::optional<std::pair<double, double>> clamp;
+   std::vector<QuantEpilogueStep> steps;
 };
 std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, const std::string &start,
                                                        bool residual = false);
 
 // Returns the store plan for an absorbing operator's output: the absorbed steps, then the
-// decided form.
-QuantStorePlan StorePlanFor(const QuantBinding &output, const std::optional<AbsorbedEpilogue> &epilogue);
+// decided form. A residual step reads side input k from `sideInputs[k]`, the decided bindings
+// of the absorption's side inputs.
+QuantStorePlan StorePlanFor(const QuantBinding &output, const std::optional<AbsorbedEpilogue> &epilogue,
+                            const std::vector<QuantBinding> &sideInputs = {});
 
 } // namespace SOFIE
 

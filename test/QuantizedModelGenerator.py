@@ -1484,6 +1484,53 @@ def emit_onnx_qdq_residualadd():
          opset=17, ir=10)
 
 
+def emit_onnx_qdq_residualblock():
+    # Two int8 residual blocks on x[16, 32], laid out as ONNX Runtime's QDQ quantizer writes them:
+    # the residuals are dequantized before the GEMMs that add them.
+    # y: Gemm(xdq, w1^T, b1) -> Q/DQ on mid_s -> Add xdq -> Relu -> Q/DQ on out_s. SOFIE folds the
+    #    Add into the Gemm's epilogue kernel and keeps the rounding and saturation on mid_s, which
+    #    w1 makes matter.
+    # zq: the codes of MatMul(xdq, w2) + rdq on z_s, with rdq on its own grid and zero point; the
+    #    parser makes it a Gemm whose C is rdq, which one int8 GEMM adds as C * r_s / z_s.
+    nodes = [
+        node("QuantizeLinear", ['x', 'in_s', 'in_zp'], ['xq']),
+        node("DequantizeLinear", ['xq', 'in_s', 'in_zp'], ['xdq']),
+        node("QuantizeLinear", ['x', 'r_s', 'r_zp'], ['rq']),
+        node("DequantizeLinear", ['rq', 'r_s', 'r_zp'], ['rdq']),
+        node("DequantizeLinear", ['w1_q', 'w_s', 'w_zp'], ['w1']),
+        node("Gemm", ['xdq', 'w1', 'b1'], ['g'], transB=1),
+        node("QuantizeLinear", ['g', 'mid_s', 'mid_zp'], ['gq']),
+        node("DequantizeLinear", ['gq', 'mid_s', 'mid_zp'], ['gdq']),
+        node("Add", ['gdq', 'xdq'], ['s']),
+        node("Relu", ['s'], ['sr']),
+        node("QuantizeLinear", ['sr', 'out_s', 'out_zp'], ['yq']),
+        node("DequantizeLinear", ['yq', 'out_s', 'out_zp'], ['y']),
+        node("DequantizeLinear", ['w2_q', 'w_s', 'w_zp'], ['w2']),
+        node("MatMul", ['xdq', 'w2'], ['mm']),
+        node("Add", ['mm', 'rdq'], ['a']),
+        node("QuantizeLinear", ['a', 'z_s', 'z_zp'], ['zq']),
+    ]
+    initializers = [
+        from_array("w1_q", ((np.arange(32 * 32) * 7 % 61) - 30).astype(np.int8).reshape([32, 32])),
+        from_array("w2_q", ((np.arange(32 * 32) * 11 % 29) - 14).astype(np.int8).reshape([32, 32])),
+        from_values("w_s", np.float32, [], [2.0 ** -7]),
+        from_values("w_zp", np.int8, [], [0]),
+        from_array("b1", (((np.arange(32) % 7) - 3.0) * 2.0 ** -9).astype(np.float32)),
+        from_values("in_s", np.float32, [], [2.0 ** -6]),
+        from_values("in_zp", np.int8, [], [0]),
+        from_values("r_s", np.float32, [], [2.0 ** -5]),
+        from_values("r_zp", np.int8, [], [3]),
+        from_values("mid_s", np.float32, [], [2.0 ** -5]),
+        from_values("mid_zp", np.int8, [], [0]),
+        from_values("out_s", np.float32, [], [2.0 ** -4]),
+        from_values("out_zp", np.int8, [], [0]),
+        from_values("z_s", np.float32, [], [2.0 ** -4]),
+        from_values("z_zp", np.int8, [], [0]),
+    ]
+    emit("ONNX_QDQ_ResidualBlock", nodes, [vi("x", 1, [16, 32])], [vi("y", 1, [16, 32]), vi("zq", 3, [16, 32])],
+         initializers, opset=17, ir=10)
+
+
 def emit_qonnx_quantconv():
     nodes = [
         node("Quant", ['input', 'input_scale', 'zero_float', 'bit_width'], ['input_q'], domain="qonnx.custom_op.general", narrow=0, rounding_mode="ROUND", signed=1),
@@ -1870,6 +1917,7 @@ def main():
     emit_onnx_qdq_quantmlp()
     emit_onnx_qdq_reshapegemm()
     emit_onnx_qdq_residualadd()
+    emit_onnx_qdq_residualblock()
     emit_qonnx_quantconv()
     emit_qonnx_quantgemm()
     emit_qonnx_quantgemm_nobias()

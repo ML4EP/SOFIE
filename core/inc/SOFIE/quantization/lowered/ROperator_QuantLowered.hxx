@@ -23,23 +23,45 @@ namespace SOFIE {
 // Codes are decoded on their grid; plain and snapped floats are read unchanged.
 std::string QuantLoadExpression(const QuantBinding &binding, const std::string &element);
 
+// One step a lowered operator applies to its real value before the store: an operator it
+// absorbed (a boundary pair's snap, Relu, Clip, a residual Add) or one fused by the parser.
+struct QuantEpilogueStep {
+   enum class Kind { Snap, Relu, Clamp, Residual };
+   Kind kind = Kind::Relu;
+   std::optional<QuantSpec> spec;            // Snap: the pair's grid
+   std::pair<double, double> bounds{0, 0};   // Clamp: the constant bounds
+   QuantBinding residual;                    // Residual: a tensor of the output's shape, read at
+   double residualScale = 1.0;               // the output's index and added times this scale
+
+   static QuantEpilogueStep Snap(const QuantSpec &grid) { return {Kind::Snap, grid, {0, 0}, {}, 1.0}; }
+   static QuantEpilogueStep Relu() { return {Kind::Relu, std::nullopt, {0, 0}, {}, 1.0}; }
+   static QuantEpilogueStep Clamp(double lo, double hi) { return {Kind::Clamp, std::nullopt, {lo, hi}, {}, 1.0}; }
+   static QuantEpilogueStep Residual(QuantBinding binding, double scale = 1.0)
+   {
+      return {Kind::Residual, std::nullopt, {0, 0}, std::move(binding), scale};
+   }
+};
+
 // Store recipe for a lowered operator's result. The arithmetic yields the real value `double v`;
-// the plan applies the absorbed operators, then writes the output form:
-//   snap onto an absorbed boundary pair's grid -> Relu -> Clip -> float / snapped / codes.
+// the plan applies the steps in order, then writes the output form (float / snapped / codes).
 struct QuantStorePlan {
-   std::optional<QuantSpec> snapBefore;
-   bool relu = false;
-   std::optional<std::pair<double, double>> clamp;
+   std::vector<QuantEpilogueStep> steps;
    EQuantForm form = EQuantForm::Float;   // Float, Snapped or Codes
    std::optional<QuantSpec> spec;         // Output grid; set for Snapped and Codes
 
    // Returns the plan that writes `binding` with nothing absorbed.
    static QuantStorePlan For(const QuantBinding &binding);
    // Returns the statements that convert `valueVar` (a double) into the value stored in `dest`.
-   std::string Statements(const std::string &valueVar, const std::string &dest, const std::string &indent) const;
+   // `residualElement` is the kernel's expression for the residual's element; required when a
+   // step adds a residual.
+   std::string Statements(const std::string &valueVar, const std::string &dest, const std::string &indent,
+                          const std::string &residualElement = "") const;
+   // Returns the step that adds a residual, or null.
+   const QuantEpilogueStep *Residual() const;
    // Returns true when the store is exactly "round(v / scale) saturated to `type`" (zero point 0,
-   // full range, nearest-even, no clamp), or the unscaled fp16 rounding of v, which a BLAS
-   // epilogue writing `type` computes.
+   // full range, nearest-even), or the unscaled fp16 rounding of v, which a BLAS epilogue writing
+   // `type` computes, after Relu steps and snaps on the output's own grid (both commute with that
+   // rounding).
    bool IsPlainCodes(ETensorType type) const;
 };
 

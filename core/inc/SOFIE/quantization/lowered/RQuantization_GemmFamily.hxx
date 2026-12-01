@@ -53,7 +53,7 @@ struct QuantGemmTraits {
    bool fusedExactOnly;
    // A residual (a runtime tensor of the output's shape: the Gemm's C, or the other operand of
    // an Add the Gemm absorbs) is added in the epilogue: by the fused call as C from its own
-   // buffer with beta 1, by the epilogue kernel otherwise.
+   // buffer times beta, by the epilogue kernel otherwise.
    bool addsResidual;
    // The call reads OCP float8 bytes; FNUZ-only targets are rejected at compile time.
    bool requiresOcpFloat8;
@@ -79,15 +79,16 @@ struct QuantGemmCall {
 // Returns the sofieBLAS call (without a trailing ';') that writes the family's accumulator.
 std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGemmCall &call);
 
-// Library epilogue of a codes-output call: D = saturate(alpha * acc + bias), with Relu when the
-// epilogue names it. Expressions are C++ code.
+// Library epilogue of a codes-output call: D = saturate(alpha * acc + beta * C + bias), with Relu
+// when the epilogue names it. Expressions are C++ code.
 struct QuantGemmFusedOutput {
    std::string alpha;          // Per-tensor float scale
    std::string alphaVector;    // Per-row float scales [m] (unbatched only); replaces alpha when set
    std::string bias;           // fusedBiasType [m] pointer; empty when absent
    std::string epilogue;       // "Epilogue::Default" / "Bias" / "Relu" / "ReluBias"
-   std::string residual;       // operandType codes of D's shape, added as C (beta 1) before the
-                               // Relu; empty when absent (families with addsResidual)
+   std::string residual;       // operandType codes of D's shape, added as C before the Relu;
+                               // empty when absent (families with addsResidual)
+   std::string beta = "1.0f";  // Float scale of the residual
 };
 
 // Returns the call that writes operandType codes to call.d directly. Requires fusedCodesOutput.

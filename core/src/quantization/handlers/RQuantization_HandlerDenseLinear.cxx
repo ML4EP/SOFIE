@@ -114,6 +114,41 @@ std::string FusedEpilogueName(bool bias, bool relu)
    return relu ? "Epilogue::Relu" : "Epilogue::Default";
 }
 
+// The residual as the fused call's C: D = round(alpha * acc + beta * C + offset), with beta and
+// offset in output units.
+struct FusedResidual {
+   double beta = 1.0;
+   double offset = 0.0;
+};
+
+// Returns how the fused call adds `residual` (scale * the decoded residual) to a store on
+// `store`'s grid, or none. fp16 reads the residual unscaled, so it must be codes on the output's
+// grid with scale 1; int8 reads per-tensor int8 codes c on any grid as beta * c, its zero point
+// moving into the offset: scale * sR * (c - zR) / sY.
+std::optional<FusedResidual> ResidualAsC(const DensePlan &plan, const QuantEpilogueStep &residual,
+                                         const QuantStorePlan &store)
+{
+   const auto &binding = residual.residual;
+   if (binding.form != EQuantForm::Codes || !binding.spec || !store.spec)
+      return std::nullopt;
+   const auto &r = *binding.spec;
+   switch (plan.family) {
+   case EQuantGemmFamily::Fp16:
+      if (residual.residualScale != 1.0 || !SameGrid(r, *store.spec))
+         return std::nullopt;
+      return FusedResidual{};
+   case EQuantGemmFamily::Int8: {
+      if (r.encoding != EQuantEncoding::Integer || !r.IsPerTensor() || r.CodeType() != ETensorType::INT8)
+         return std::nullopt;
+      const double sy = store.spec->Scale();
+      return FusedResidual{residual.residualScale * r.Scale() / sy,
+                           -residual.residualScale * r.Scale() * static_cast<double>(r.ZeroPoint()) / sy};
+   }
+   case EQuantGemmFamily::E4M3: break;
+   }
+   return std::nullopt;
+}
+
 // Returns the weight codes as [N, K], re-laid out from a [K, N] constant when needed.
 std::vector<double> WeightNK(const QuantContext &ctx, const std::string &tensor, const DensePlan &plan)
 {
@@ -216,11 +251,12 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       }
    }
 
-   // C: a residual, or the bias, beta * C, one value per output column from a constant.
+   // C: a residual, or the bias, beta * C, one value per output column from a constant. The
+   // Gemm's own steps, its residual C and then its parse-fused Relu, precede the absorbed ones.
    std::vector<double> bias;
+   std::vector<QuantEpilogueStep> ownSteps;
    if (IsResidual(ctx, *plan)) {
-      config.residual = decision.inputs[2];
-      config.residualScale = gemm.GetBeta();
+      ownSteps.push_back(QuantEpilogueStep::Residual(decision.inputs[2], gemm.GetBeta()));
    } else if (ctx.op.InputCount() > 2 && !ctx.op.Input(2).empty()) {
       const auto &c = decision.inputs[2];
       if (c.form == EQuantForm::Codes || !ctx.Graph().IsConstant(c.tensor))
@@ -232,42 +268,46 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       for (std::size_t n = 0; n < plan->N; ++n)
          bias[n] = static_cast<double>(gemm.GetBeta()) * values[n];
    }
+   if (gemm.GetActivationType() == EActivationType::RELU)
+      ownSteps.push_back(QuantEpilogueStep::Relu());
+   else if (gemm.GetActivationType() != EActivationType::UNDEFINED)
+      return Decline(ctx, "fused activation other than Relu");
 
-   // The epilogue: what this Gemm absorbed, its own fused activation, the decided form.
+   // The epilogue: the Gemm's own steps, what it absorbed, the decided form.
    std::optional<AbsorbedEpilogue> absorbed;
    if (decision.absorption)
       absorbed = FindAbsorbableEpilogue(ctx, ctx.op.Output(0), AbsorbsResidual(ctx, *plan));
-   if (absorbed && absorbed->residual) {
-      if (decision.inputs.size() != ctx.op.InputCount() + 1)
-         return Decline(ctx, "dense-linear: the absorbed residual has no decided binding");
-      config.residual = decision.inputs[ctx.op.InputCount()];
-      config.residualScale = 1.0;
-   }
-   config.store = StorePlanFor(decision.outputs[0], absorbed);
-   if (gemm.GetActivationType() == EActivationType::RELU) {
-      if (config.store.snapBefore || config.store.clamp)
-         return Decline(ctx, "a parse-fused Relu before absorbed steps");
-      config.store.relu = true;
-   } else if (gemm.GetActivationType() != EActivationType::UNDEFINED) {
-      return Decline(ctx, "fused activation other than Relu");
-   }
+   const std::vector<QuantBinding> sideInputs(
+      decision.inputs.begin() + static_cast<std::ptrdiff_t>(std::min(decision.inputs.size(), ctx.op.InputCount())),
+      decision.inputs.end());
+   if (absorbed && sideInputs.size() != absorbed->absorption.sideInputs.size())
+      return Decline(ctx, "dense-linear: the absorbed residual has no decided binding");
+   config.store = StorePlanFor(decision.outputs[0], absorbed, sideInputs);
+   config.store.steps.insert(config.store.steps.begin(), ownSteps.begin(), ownSteps.end());
 
-   // The library's codes-output epilogue, when the stored value is exactly its arithmetic. It
-   // reads the fused alpha and offset; the accumulate path reads the scales, column sums and bias.
-   // A residual is the library call's C (beta 1), so it must be codes on the output's grid.
-   const bool residualAsC = config.residual.tensor.empty() ||
-                            (config.residualScale == 1.0 && config.residual.form == EQuantForm::Codes &&
-                             config.residual.spec && config.store.spec &&
-                             SameGrid(*config.residual.spec, *config.store.spec));
-   bool fusedOutput = traits.fusedCodesOutput && config.store.IsPlainCodes(traits.operandType) &&
-                      (plan->batch == 1 || plan->w.IsPerTensor()) && residualAsC;
+   // The library's codes-output epilogue, when the stored value is exactly its arithmetic: a
+   // residual first (the call's C), then a plain store. It reads the fused alpha, beta and
+   // offset; the accumulate path reads the scales, column sums and bias.
+   QuantStorePlan afterResidual = config.store;
+   const bool residualFirst =
+      !config.store.steps.empty() && config.store.steps.front().kind == QuantEpilogueStep::Kind::Residual;
+   if (residualFirst)
+      afterResidual.steps.erase(afterResidual.steps.begin());
+   const auto residualC = residualFirst ? ResidualAsC(*plan, config.store.steps.front(), config.store)
+                                        : std::optional<FusedResidual>();
+   bool fusedOutput = traits.fusedCodesOutput && afterResidual.IsPlainCodes(traits.operandType) &&
+                      (plan->batch == 1 || plan->w.IsPerTensor()) && (!config.store.Residual() || residualC);
+   bool fusedRelu = false;
+   for (const auto &step : afterResidual.steps)
+      fusedRelu |= step.kind == QuantEpilogueStep::Kind::Relu;
 
    const double sx = plan->x.Scale();
    auto weightScale = [&](std::size_t n) { return plan->w.IsPerTensor() ? plan->w.Scale() : plan->w.Scale(n); };
 
-   // The fused epilogue's output-unit offset: bias minus the zero-point correction, over sY.
+   // The fused epilogue's output-unit offset: bias minus the zero-point corrections, over sY.
    std::vector<double> fusedOffset;
-   if (fusedOutput && (!bias.empty() || !columnSums.empty())) {
+   const double residualOffset = residualC ? residualC->offset : 0.0;
+   if (fusedOutput && (!bias.empty() || !columnSums.empty() || residualOffset != 0.0)) {
       const double sy = config.store.spec->Scale();
       fusedOffset.resize(plan->N);
       for (std::size_t n = 0; n < plan->N; ++n) {
@@ -275,7 +315,7 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
                                                       : alpha * sx * weightScale(n) *
                                                            static_cast<double>(plan->x.ZeroPoint()) *
                                                            static_cast<double>(columnSums[n]);
-         fusedOffset[n] = ((bias.empty() ? 0.0 : bias[n]) - correction) / sy;
+         fusedOffset[n] = ((bias.empty() ? 0.0 : bias[n]) - correction) / sy + residualOffset;
       }
    }
    // An exact-only family fuses when the epilogue's float arithmetic is the store's: unit alpha
@@ -289,6 +329,8 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
          fusedOutput = QuantDecodeCode(out, QuantEncodeValue(out, asFloat, 0), 0) == asFloat;
       }
    }
+   if (fusedOutput && residualC)
+      config.fusedBeta = residualC->beta;
 
    // Per-element scale: folded here, unless the library applies the operand scales.
    if (traits.scalesInLibrary) {
@@ -334,7 +376,7 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
          config.fusedAlphaVector = name + "_fused_alpha";
          rewriter.AddConstant(config.fusedAlphaVector, ETensorType::FLOAT, {plan->N}, ToBuffer(alphas));
       }
-      config.fusedEpilogue = FusedEpilogueName(hasOffset, config.store.relu);
+      config.fusedEpilogue = FusedEpilogueName(hasOffset, fusedRelu);
    } else {
       if (!columnSums.empty()) {
          std::vector<std::int32_t> sums(columnSums.begin(), columnSums.end());

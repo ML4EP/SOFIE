@@ -25,7 +25,7 @@ class ROperator_QuantizedGather final : public ROperator_QuantLowered {
    bool CopiesCodes() const
    {
       return fTable.form == EQuantForm::Codes && fStore.form == EQuantForm::Codes && fTable.spec && fStore.spec &&
-             !fStore.snapBefore && !fStore.relu && !fStore.clamp && SameGrid(*fTable.spec, *fStore.spec);
+             fStore.steps.empty() && SameGrid(*fTable.spec, *fStore.spec);
    }
 
 public:
