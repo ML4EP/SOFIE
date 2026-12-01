@@ -142,6 +142,14 @@ const std::vector<std::size_t> &QuantGraphView::Consumers(const std::string &ten
    return it == fConsumers.end() ? kNone : it->second;
 }
 
+std::optional<std::size_t> QuantGraphView::FindExclusiveConsumer(const std::string &tensor) const
+{
+   const auto &consumers = Consumers(tensor);
+   if (consumers.size() != 1 || IsGraphOutput(tensor))
+      return std::nullopt;
+   return consumers[0];
+}
+
 bool QuantGraphView::IsConstant(const std::string &tensor) const
 {
    return fAccess.Model().IsInitializedTensor(tensor);

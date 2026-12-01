@@ -44,7 +44,7 @@ inline std::vector<double> ReadCodes(const QuantContext &ctx, const std::string 
 }
 
 // Epilogue an arithmetic operator absorbs after its single output `start`: a chain of steps,
-// each the sole reader of the previous tensor, in any order:
+// each the exclusive consumer of the previous tensor (QuantGraphView::FindExclusiveConsumer), in any order:
 //   Encode -> Decode on one grid (a snap) | Relu | Clip (constant bounds) |
 //   Reshape (moves no element, so the flat index is unchanged) |
 //   Add of a residual (with `residual` set; at most one),

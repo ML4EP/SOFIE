@@ -25,9 +25,7 @@ const QuantGemmTraits kE4M3Traits{
 // fp32 accumulation, as ONNX Runtime's fp16 GEMMs; the operand scales (1 for native fp16) are
 // folded into the epilogue. The fused call adds an fp16 bias and Relu in float and rounds to
 // fp16 once, as ONNX Runtime's Gemm does. A residual is added as C from its own buffer: without
-// a bias the sum is rounded once; with one, cuBLASLt rounds the sum with the residual before
-// adding the bias. Alignment 8 (16 bytes) only selects the tensor-core
-// kernels.
+// a bias the sum is rounded once.
 const QuantGemmTraits kFp16Traits{
    EQuantGemmFamily::Fp16, "fp16", ETensorType::FLOAT16, ETensorType::FLOAT,
    /*kAlignment=*/8,       /*nAlignment=*/8,
@@ -120,6 +118,28 @@ std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGe
    }
    }
    throw std::logic_error("SOFIE quantization: unknown GEMM family");
+}
+
+std::optional<QuantGemmFusedResidual> QuantGemmFusedResidualFor(const QuantGemmTraits &traits,
+                                                                const QuantSpec &residual, double scale,
+                                                                const QuantSpec &output)
+{
+   if (!traits.addsResidual || !traits.fusedCodesOutput || !residual.IsDefined() || !output.IsDefined())
+      return std::nullopt;
+   switch (traits.family) {
+   case EQuantGemmFamily::Fp16:
+      if (scale != 1.0 || !SameGrid(residual, output))
+         return std::nullopt;
+      return QuantGemmFusedResidual{};
+   case EQuantGemmFamily::Int8: {
+      if (!IsSignedInt8(residual) || !residual.IsPerTensor())
+         return std::nullopt;
+      const double ratio = scale * residual.Scale() / output.Scale();
+      return QuantGemmFusedResidual{ratio, -ratio * static_cast<double>(residual.ZeroPoint())};
+   }
+   case EQuantGemmFamily::E4M3: break;
+   }
+   return std::nullopt;
 }
 
 std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGemmCall &c,

@@ -76,6 +76,10 @@ public:
    const ROperator *Op(std::size_t index) const { return std::as_const(fAccess.Model()).GetEmittedOperatorAt(index); }
    std::optional<std::size_t> Producer(const std::string &tensor) const;
    const std::vector<std::size_t> &Consumers(const std::string &tensor) const;
+   // Returns the operator that is the only use of `tensor`: its single consumer, with the tensor
+   // not a graph output. A pass may then fold that consumer into the tensor's producer and never
+   // write the tensor. None when the tensor has no consumer, several, or is a graph output.
+   std::optional<std::size_t> FindExclusiveConsumer(const std::string &tensor) const;
    bool IsGraphOutput(const std::string &tensor) const { return fGraphOutputs.count(tensor) != 0; }
    bool IsConstant(const std::string &tensor) const;
    std::vector<std::size_t> Shape(const std::string &tensor) const;

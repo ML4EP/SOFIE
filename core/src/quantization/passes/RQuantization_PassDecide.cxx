@@ -100,13 +100,13 @@ private:
    const QuantGraphView &fView;
 };
 
-// Returns the decode that is the sole reader of `codes`, or nullptr.
-const ROperator_QuantDecode *SoleDecodeReader(const QuantGraphView &view, const std::string &codes)
+// Returns the decode that is the exclusive consumer of `codes`, or nullptr.
+const ROperator_QuantDecode *ExclusiveDecode(const QuantGraphView &view, const std::string &codes)
 {
-   const auto &readers = view.Consumers(codes);
-   if (readers.size() != 1 || view.IsGraphOutput(codes))
+   const auto consumer = view.FindExclusiveConsumer(codes);
+   if (!consumer)
       return nullptr;
-   const auto *decode = dynamic_cast<const ROperator_QuantDecode *>(view.Op(readers[0]));
+   const auto *decode = dynamic_cast<const ROperator_QuantDecode *>(view.Op(*consumer));
    return decode != nullptr && !decode->IsView() ? decode : nullptr;
 }
 
@@ -180,20 +180,20 @@ void DecidePass::Run(QuantWorkflowState &workflow)
             continue;
          const auto &in = encode->GetInputTensor();
          const auto producer = negotiation.Producer(in);
-         if (!producer || view.Consumers(in).size() != 1 || view.IsGraphOutput(in) ||
+         if (!producer || !view.FindExclusiveConsumer(in) ||
              plan.pinnedFloat.count(*producer) != 0 || isBoundary(*producer) || view.Op(*producer) == nullptr)
             continue;
          const auto ctx = negotiation.Context(*producer);
          const auto offered = negotiation.HandlerOf(*producer).OfferedOutputForms(ctx, 0, encode->GetSpec());
          // A fake-quant pair whose readers take the float: the producer writes the snapped float
          // straight into the decode's output, and both boundaries are eliminated.
-         const auto *decode = SoleDecodeReader(view, encode->GetOutputTensor());
+         const auto *decode = ExclusiveDecode(view, encode->GetOutputTensor());
          if (decode != nullptr && SameGrid(decode->GetSpec(), encode->GetSpec()) &&
              !negotiation.ReadersAccept(decode->GetOutputTensor(), EQuantForm::Codes, decode->GetSpec()) &&
              Contains(offered, EQuantForm::Snapped)) {
             plan.bindings[in] = QuantBinding{decode->GetOutputTensor(), EQuantForm::Snapped, encode->GetSpec()};
             plan.eliminatedBoundaries.insert(index);
-            const auto decodeIndex = view.Consumers(encode->GetOutputTensor())[0];
+            const auto decodeIndex = *view.FindExclusiveConsumer(encode->GetOutputTensor());
             plan.eliminatedBoundaries.insert(decodeIndex);
             report.Record(Name(), decode->GetOutputTensor(),
                           "fake-quant pair eliminated: " + view.Op(*producer)->Name() + " writes the snapped float");

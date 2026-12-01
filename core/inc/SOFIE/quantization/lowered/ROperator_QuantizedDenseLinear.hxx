@@ -51,13 +51,6 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
    QuantizedDenseLinearConfig fC;
 
    const QuantGemmTraits &Traits() const { return GemmTraits(fC.family); }
-   // Returns the residual's tensor, or an empty name.
-   std::string ResidualTensor() const
-   {
-      const auto *step = fC.store.Residual();
-      return step ? step->residual.tensor : std::string();
-   }
-
    // Returns the call's operands with D = `d`: W as A and X as B, batched over the leading dims.
    QuantGemmCall Call(const std::string &d) const
    {
@@ -89,8 +82,8 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
       if (!fC.fusedBias.empty())
          fused.bias = Ptr(fC.fusedBias);
       fused.epilogue = fC.fusedEpilogue;
-      if (!ResidualTensor().empty()) {
-         fused.residual = Ptr(ResidualTensor());
+      if (const auto *residual = fC.store.Residual()) {
+         fused.residual = Ptr(residual->residual.tensor);
          fused.beta = FloatLiteral(fC.fusedBeta);
       }
       return QuantGemmFusedCodesCall(Traits(), Call(Ptr(fC.y)), fused);
@@ -107,8 +100,8 @@ public:
                             &fC.scaleX, &fC.scaleW})
          if (!t->empty())
             fInputTensorNames.push_back(*t);
-      if (!ResidualTensor().empty())
-         fInputTensorNames.push_back(ResidualTensor());
+      if (const auto *residual = fC.store.Residual())
+         fInputTensorNames.push_back(residual->residual.tensor);
       fOutputTensorNames = {fC.y};
       if (!fC.accumulator.empty())
          fOutputTensorNames.push_back(fC.accumulator);
@@ -122,7 +115,7 @@ public:
       const std::string n = std::to_string(fC.N);
       std::string op = "\n//------ QUANTIZED_DENSE_EPILOGUE_KERNEL_ALPAKA " + opName + "\n";
       op += SP + "struct QuantizedDenseEpilogueKernel_" + opName + " {\n";
-      const bool hasResidual = !ResidualTensor().empty();
+      const bool hasResidual = fC.store.Residual() != nullptr;
       op += SP + SP + "template<typename TAcc, typename TA, typename TS, typename TC, typename TB, " +
             (hasResidual ? "typename TR, " : "") + "typename TOut>\n";
       op += SP + SP + "ALPAKA_FN_ACC void operator()(TAcc const & acc, TA const * accumulator, TS const * scales, "
@@ -162,12 +155,13 @@ public:
       if (fC.accumulator.empty())
          return out + SP + FusedCall() + ";\n";
       const std::size_t elements = fC.batch * fC.M * fC.N;
+      const auto *residual = fC.store.Residual();
       const std::string unfused =
          SP + AccumulateCall() + ";\n" +
          Launch1D(opName, "quantizedDenseEpilogueKernel_" + opName, elements,
                   Ptr(fC.accumulator) + ", " + OrNull(fC.weightScales, "float") + ", " +
                      OrNull(fC.columnSums, "std::int32_t") + ", " + OrNull(fC.bias, "float") + ", " +
-                     (ResidualTensor().empty() ? "" : Ptr(ResidualTensor()) + ", ") + Ptr(fC.y));
+                     (residual ? Ptr(residual->residual.tensor) + ", " : "") + Ptr(fC.y));
       return out + unfused;
    }
 };

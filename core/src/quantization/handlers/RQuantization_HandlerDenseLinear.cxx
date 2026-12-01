@@ -114,41 +114,6 @@ std::string FusedEpilogueName(bool bias, bool relu)
    return relu ? "Epilogue::Relu" : "Epilogue::Default";
 }
 
-// The residual as the fused call's C: D = round(alpha * acc + beta * C + offset), with beta and
-// offset in output units.
-struct FusedResidual {
-   double beta = 1.0;
-   double offset = 0.0;
-};
-
-// Returns how the fused call adds `residual` (scale * the decoded residual) to a store on
-// `store`'s grid, or none. fp16 reads the residual unscaled, so it must be codes on the output's
-// grid with scale 1; int8 reads per-tensor int8 codes c on any grid as beta * c, its zero point
-// moving into the offset: scale * sR * (c - zR) / sY.
-std::optional<FusedResidual> ResidualAsC(const DensePlan &plan, const QuantEpilogueStep &residual,
-                                         const QuantStorePlan &store)
-{
-   const auto &binding = residual.residual;
-   if (binding.form != EQuantForm::Codes || !binding.spec || !store.spec)
-      return std::nullopt;
-   const auto &r = *binding.spec;
-   switch (plan.family) {
-   case EQuantGemmFamily::Fp16:
-      if (residual.residualScale != 1.0 || !SameGrid(r, *store.spec))
-         return std::nullopt;
-      return FusedResidual{};
-   case EQuantGemmFamily::Int8: {
-      if (r.encoding != EQuantEncoding::Integer || !r.IsPerTensor() || r.CodeType() != ETensorType::INT8)
-         return std::nullopt;
-      const double sy = store.spec->Scale();
-      return FusedResidual{residual.residualScale * r.Scale() / sy,
-                           -residual.residualScale * r.Scale() * static_cast<double>(r.ZeroPoint()) / sy};
-   }
-   case EQuantGemmFamily::E4M3: break;
-   }
-   return std::nullopt;
-}
-
 // Returns the weight codes as [N, K], re-laid out from a [K, N] constant when needed.
 std::vector<double> WeightNK(const QuantContext &ctx, const std::string &tensor, const DensePlan &plan)
 {
@@ -293,8 +258,13 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       !config.store.steps.empty() && config.store.steps.front().kind == QuantEpilogueStep::Kind::Residual;
    if (residualFirst)
       afterResidual.steps.erase(afterResidual.steps.begin());
-   const auto residualC = residualFirst ? ResidualAsC(*plan, config.store.steps.front(), config.store)
-                                        : std::optional<FusedResidual>();
+   std::optional<QuantGemmFusedResidual> residualC;
+   if (residualFirst && config.store.spec) {
+      const auto &step = config.store.steps.front();
+      if (step.residual.form == EQuantForm::Codes && step.residual.spec)
+         residualC = QuantGemmFusedResidualFor(plan->Traits(), *step.residual.spec, step.residualScale,
+                                               *config.store.spec);
+   }
    bool fusedOutput = traits.fusedCodesOutput && afterResidual.IsPlainCodes(traits.operandType) &&
                       (plan->batch == 1 || plan->w.IsPerTensor()) && (!config.store.Residual() || residualC);
    bool fusedRelu = false;

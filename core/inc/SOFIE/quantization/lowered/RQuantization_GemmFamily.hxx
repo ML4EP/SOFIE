@@ -80,7 +80,7 @@ struct QuantGemmCall {
 std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGemmCall &call);
 
 // Library epilogue of a codes-output call: D = saturate(alpha * acc + beta * C + bias), with Relu
-// when the epilogue names it. Expressions are C++ code.
+// when the epilogue names it.
 struct QuantGemmFusedOutput {
    std::string alpha;          // Per-tensor float scale
    std::string alphaVector;    // Per-row float scales [m] (unbatched only); replaces alpha when set
@@ -90,6 +90,21 @@ struct QuantGemmFusedOutput {
                                // empty when absent (families with addsResidual)
    std::string beta = "1.0f";  // Float scale of the residual
 };
+
+// How a codes-output call adds a residual r as its C: D = round(alpha * acc + beta * C + offset),
+// with beta and the offset (added to the fused bias) in output units.
+struct QuantGemmFusedResidual {
+   double beta = 1.0;
+   double offset = 0.0;
+};
+
+// Returns how the family's codes-output call adds scale * decode(r), with r codes on `residual`,
+// to an output on `output`, or none. fp16 reads r unscaled, so r must be on the output's grid
+// with scale 1. int8 reads per-tensor int8 codes c on any grid as beta * c, the zero point moving
+// into the offset: scale * sR * (c - zR) / sY.
+std::optional<QuantGemmFusedResidual>
+QuantGemmFusedResidualFor(const QuantGemmTraits &traits, const QuantSpec &residual, double scale,
+                          const QuantSpec &output);
 
 // Returns the call that writes operandType codes to call.d directly. Requires fusedCodesOutput.
 std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGemmCall &call,

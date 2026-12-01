@@ -11,23 +11,11 @@
 namespace SOFIE {
 
 namespace {
-// Returns the sole emitted reader of `tensor`, or null when it has several readers or is a
-// graph output.
-const ROperator *SoleReader(const QuantContext &ctx, const std::string &tensor, std::size_t &index)
-{
-   const auto &graph = ctx.Graph();
-   const auto &readers = graph.Consumers(tensor);
-   if (readers.size() != 1 || graph.IsGraphOutput(tensor))
-      return nullptr;
-   index = readers[0];
-   return graph.Op(index);
-}
-
-// Returns the residual when `add` is an Add of `tensor` and a runtime tensor of the same shape
+// Returns the residual when `consumer` is an Add of `tensor` and a runtime tensor of the same shape
 // that is written before the operator in `ctx` runs.
-std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const ROperator *reader, const std::string &tensor)
+std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const ROperator *consumer, const std::string &tensor)
 {
-   const auto *add = dynamic_cast<const ROperator_BasicBinary<float, EBasicBinaryOperator::Add> *>(reader);
+   const auto *add = dynamic_cast<const ROperator_BasicBinary<float, EBasicBinaryOperator::Add> *>(consumer);
    if (add == nullptr)
       return std::nullopt;
    const auto inputs = add->GetOpInputTensors();
@@ -47,46 +35,48 @@ std::optional<std::string> ResidualOfAdd(const QuantContext &ctx, const ROperato
 std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, const std::string &start,
                                                        bool residual)
 {
+   const auto &graph = ctx.Graph();
    AbsorbedEpilogue chain;
    std::optional<AbsorbedEpilogue> absorbed;
    std::string tensor = start;
-   std::size_t index = 0;
-   for (const ROperator *reader = SoleReader(ctx, tensor, index); reader != nullptr;
-        reader = SoleReader(ctx, tensor, index)) {
+   // Each step must be the exclusive consumer of the previous tensor: once absorbed, that tensor
+   // is never written, so no other operator or graph output may read it.
+   for (auto index = graph.FindExclusiveConsumer(tensor); index; index = graph.FindExclusiveConsumer(tensor)) {
+      const ROperator *consumer = graph.Op(*index);
       bool ends = true;   // the chain may end after this step
-      if (const auto *reshape = dynamic_cast<const ROperator_Reshape *>(reader)) {
+      if (const auto *reshape = dynamic_cast<const ROperator_Reshape *>(consumer)) {
          ends = false;
-         chain.absorption.operators.push_back(index);
+         chain.absorption.operators.push_back(*index);
          tensor = reshape->GetOutputTensor();
-      } else if (const auto *encode = dynamic_cast<const ROperator_QuantEncode *>(reader)) {
-         // A boundary pair: an encode read only by a decode on the same grid.
-         const std::size_t encodeIndex = index;
+      } else if (const auto *encode = dynamic_cast<const ROperator_QuantEncode *>(consumer)) {
+         // A boundary pair: an encode whose exclusive consumer is a decode on the same grid.
+         const auto decodeIndex = graph.FindExclusiveConsumer(encode->GetOutputTensor());
          const auto *decode =
-            dynamic_cast<const ROperator_QuantDecode *>(SoleReader(ctx, encode->GetOutputTensor(), index));
+            decodeIndex ? dynamic_cast<const ROperator_QuantDecode *>(graph.Op(*decodeIndex)) : nullptr;
          if (encode->IsView() || decode == nullptr || decode->IsView() || !SameGrid(encode->GetSpec(), decode->GetSpec()))
             break;
          ends = false;
          chain.steps.push_back(QuantEpilogueStep::Snap(encode->GetSpec()));
-         chain.absorption.operators.push_back(encodeIndex);
-         chain.absorption.operators.push_back(index);
+         chain.absorption.operators.push_back(*index);
+         chain.absorption.operators.push_back(*decodeIndex);
          tensor = decode->GetOutputTensor();
-      } else if (dynamic_cast<const ROperator_Relu<float> *>(reader) != nullptr) {
+      } else if (dynamic_cast<const ROperator_Relu<float> *>(consumer) != nullptr) {
          chain.steps.push_back(QuantEpilogueStep::Relu());
-         chain.absorption.operators.push_back(index);
-         tensor = std::string(reader->GetOpOutputTensors()[0]);
-      } else if (const auto *clip = dynamic_cast<const ROperator_Clip<float> *>(reader);
+         chain.absorption.operators.push_back(*index);
+         tensor = std::string(consumer->GetOpOutputTensors()[0]);
+      } else if (const auto *clip = dynamic_cast<const ROperator_Clip<float> *>(consumer);
                  clip != nullptr && clip->ClipBoundsAreConstant()) {
          chain.steps.push_back(QuantEpilogueStep::Clamp(clip->ClipMin(), clip->ClipMax()));
-         chain.absorption.operators.push_back(index);
-         tensor = std::string(reader->GetOpOutputTensors()[0]);
-      } else if (auto other = residual && chain.absorption.sideInputs.empty() ? ResidualOfAdd(ctx, reader, tensor)
+         chain.absorption.operators.push_back(*index);
+         tensor = std::string(consumer->GetOpOutputTensors()[0]);
+      } else if (auto other = residual && chain.absorption.sideInputs.empty() ? ResidualOfAdd(ctx, consumer, tensor)
                                                                               : std::nullopt) {
          QuantBinding side;
          side.tensor = *other;
          chain.steps.push_back(QuantEpilogueStep::Residual(side));
-         chain.absorption.operators.push_back(index);
+         chain.absorption.operators.push_back(*index);
          chain.absorption.sideInputs.push_back(*other);
-         tensor = std::string(reader->GetOpOutputTensors()[0]);
+         tensor = std::string(consumer->GetOpOutputTensors()[0]);
       } else {
          break;
       }
