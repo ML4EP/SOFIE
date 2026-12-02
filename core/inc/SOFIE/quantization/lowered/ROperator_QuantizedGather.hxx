@@ -77,7 +77,7 @@ public:
                                          "0.0");
          }
          op += SP + SP + SP + "double v = " + load + ";\n";
-         op += fStore.Statements("v", "y[idx]", SP + SP + SP);
+         op += fStore.StoreStatements("v", "y[idx]", SP + SP + SP);
       }
       op += SP + SP + "}\n" + SP + "};\n";
       return op;

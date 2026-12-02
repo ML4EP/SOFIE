@@ -131,7 +131,7 @@ public:
                                                         : "static_cast<double>(scales[col])";
       op += SP + SP + SP + "double v = " + scale + " * " + sum +
             (fC.bias.empty() ? "" : " + static_cast<double>(bias[col])") + ";\n";
-      op += fC.store.Statements("v", "y[idx]", SP + SP + SP, hasResidual ? "residual[idx]" : "");
+      op += fC.store.StoreStatements("v", "y[idx]", SP + SP + SP, hasResidual ? "residual[idx]" : "");
       op += SP + SP + "}\n" + SP + "};\n";
       return op;
    }

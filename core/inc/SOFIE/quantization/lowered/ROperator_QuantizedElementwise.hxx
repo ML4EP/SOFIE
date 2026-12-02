@@ -8,6 +8,8 @@
 
 #include "SOFIE/quantization/lowered/ROperator_QuantLowered.hxx"
 
+#include <algorithm>
+
 namespace SOFIE {
 
 // The binary operation of a quantized elementwise operator.
@@ -44,6 +46,16 @@ class ROperator_QuantizedElementwise final : public ROperator_QuantLowered {
       throw std::logic_error("SOFIE quantization: unknown elementwise operation");
    }
 
+   // Returns the statements that read the operand elements `a` and `b`, apply the operation in
+   // double and store the result in `dest` per the store plan.
+   std::string ElementStatements(const std::string &a, const std::string &b, const std::string &dest,
+                                 const std::string &indent) const
+   {
+      return indent + "double const va = " + QuantLoadExpression(fA, a) + ";\n" + indent +
+             "double const vb = " + QuantLoadExpression(fB, b) + ";\n" + indent + "double v = " + Expression() +
+             ";\n" + fStore.StoreStatements("v", dest, indent);
+   }
+
 public:
    ROperator_QuantizedElementwise(EQuantElementwiseOp op, QuantBinding a, QuantBinding b, std::string y, QuantStorePlan store,
                                   std::vector<std::size_t> shapeA, std::vector<std::size_t> shapeB,
@@ -53,6 +65,20 @@ public:
    {
       fInputTensorNames = {fA.tensor, fB.tensor};
       fOutputTensorNames = {fY};
+   }
+
+   // A step of a fused element-wise chain unless the store adds a residual (a third operand).
+   bool IsElementwise() const override { return fStore.Residual() == nullptr; }
+
+   // Returns this operator's statements as one expression of the stored type (codes, or float),
+   // so a fused chain rounds exactly where this kernel does.
+   std::string GetElementwiseExpr(const std::vector<std::string> &inputs) const override
+   {
+      const std::string type =
+         fStore.form == EQuantForm::Codes ? ConvertTypeToString(fStore.spec->CodeType()) : std::string("float");
+      std::string body = ElementStatements(inputs[0], inputs[1], "y", " ");
+      std::replace(body.begin(), body.end(), '\n', ' ');
+      return "[&] { " + type + " y;" + body + "return y; }()";
    }
 
    std::string Generate_GPU_Kernel_ALPAKA(std::string opName) override
@@ -65,14 +91,9 @@ public:
                       "std::size_t const n) const {\n";
       op += SP + SP + SP + "auto const idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
       op += SP + SP + SP + "if (idx >= n) return;\n";
-      op += SP + SP + SP + "double const va = " +
-            QuantLoadExpression(fA, "a[" + UTILITY::BroadcastOffsetExpression(fShapeA, fShapeY, "idx") + "]") +
-            ";\n";
-      op += SP + SP + SP + "double const vb = " +
-            QuantLoadExpression(fB, "b[" + UTILITY::BroadcastOffsetExpression(fShapeB, fShapeY, "idx") + "]") +
-            ";\n";
-      op += SP + SP + SP + "double v = " + Expression() + ";\n";
-      op += fStore.Statements("v", "y[idx]", SP + SP + SP);
+      op += ElementStatements("a[" + UTILITY::BroadcastOffsetExpression(fShapeA, fShapeY, "idx") + "]",
+                              "b[" + UTILITY::BroadcastOffsetExpression(fShapeB, fShapeY, "idx") + "]", "y[idx]",
+                              SP + SP + SP);
       op += SP + SP + "}\n" + SP + "};\n";
       return op;
    }

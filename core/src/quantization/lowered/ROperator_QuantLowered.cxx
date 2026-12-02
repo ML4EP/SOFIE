@@ -22,8 +22,8 @@ QuantStorePlan QuantStorePlan::For(const QuantBinding &binding)
    return plan;
 }
 
-std::string QuantStorePlan::Statements(const std::string &valueVar, const std::string &dest,
-                                       const std::string &indent, const std::string &residualElement) const
+std::string QuantStorePlan::StoreStatements(const std::string &valueVar, const std::string &dest,
+                                            const std::string &indent, const std::string &residualElement) const
 {
    std::string out;
    for (const auto &step : steps) {

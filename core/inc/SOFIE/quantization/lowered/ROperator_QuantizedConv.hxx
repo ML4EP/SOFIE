@@ -157,7 +157,7 @@ public:
          op += I + "if (idx >= total) return;\n" + coords;
          op += I + accType + " sum = 0;\n" + WindowSum();
          op += I + "double v = " + sumScale + " * static_cast<double>(sum)" + bias + ";\n";
-         op += fC.store.Statements("v", "y[idx]", I);
+         op += fC.store.StoreStatements("v", "y[idx]", I);
          op += SP + SP + "}\n" + SP + "};\n";
       } else {
          // col[(n * groups + g) * P + p][kk], kk = (c * KH + kh) * KW + kw; padding holds the zero point.
@@ -201,7 +201,7 @@ public:
             sum = "(" + sum + " - " + std::to_string(fC.inputZeroPoint) + ".0 * static_cast<double>(columnSums[oc]))";
          op += I + "double v = " + (Traits().scalesInLibrary ? std::string("1.0") : ScaleExpr()) + " * " + sum + bias +
                ";\n";
-         op += fC.store.Statements("v", "y[idx]", I);
+         op += fC.store.StoreStatements("v", "y[idx]", I);
          op += SP + SP + "}\n" + SP + "};\n";
       }
       return op;

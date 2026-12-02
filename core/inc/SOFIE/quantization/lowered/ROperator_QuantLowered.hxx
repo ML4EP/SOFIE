@@ -54,8 +54,8 @@ struct QuantStorePlan {
    // Returns the statements that convert `valueVar` (a double) into the value stored in `dest`.
    // `residualElement` is the kernel's expression for the residual's element; required when a
    // step adds a residual.
-   std::string Statements(const std::string &valueVar, const std::string &dest, const std::string &indent,
-                          const std::string &residualElement = "") const;
+   std::string StoreStatements(const std::string &valueVar, const std::string &dest, const std::string &indent,
+                               const std::string &residualElement = "") const;
    // Returns the step that adds a residual, or null.
    const QuantEpilogueStep *Residual() const;
    // Returns true when the store is exactly "round(v / scale) saturated to `type`" (zero point 0,

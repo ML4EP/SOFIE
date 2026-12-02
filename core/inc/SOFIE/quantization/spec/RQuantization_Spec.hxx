@@ -80,7 +80,7 @@ QuantizationGrid ToQuantizationGrid(const QuantSpec &spec);
 
 // Physical form of a tensor. The model fixes the grid; the workflow chooses the form, and every
 // optimization is expressed as a choice of form.
-enum class EQuantForm : std::uint8_t {
+enum class EQuantForm {
    Float = 1,         // Plain float with no grid guarantee.
    Snapped = 2,       // Float that lies on the spec's grid (a fake quant).
    Codes = 4,         // The spec's codes (int8 / uint8 / float8 bytes, fp16 bit patterns).

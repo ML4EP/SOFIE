@@ -23,7 +23,7 @@
 
 namespace SOFIE {
 
-enum class EQuantGemmFamily : std::uint8_t {
+enum class EQuantGemmFamily {
    Int8,   // int8 x int8 -> int32 (blas.int8Matmul*)
    E4M3,   // e4m3 x e4m3 -> float (blas.matmulFp8Fp32*)
    Fp16,   // fp16 x fp16 -> float or fp16 (blas.matmulFp16Fp32* / matmulFp16Fp16*)
@@ -91,7 +91,7 @@ struct QuantGemmFusedOutput {
    std::string beta = "1.0f";  // Float scale of the residual
 };
 
-// How a codes-output call adds a residual r as its C: D = round(alpha * acc + beta * C + offset),
+// codes-output call adds a residual r as its C: D = round(alpha * acc + beta * C + offset),
 // with beta and the offset (added to the fused bias) in output units.
 struct QuantGemmFusedResidual {
    double beta = 1.0;

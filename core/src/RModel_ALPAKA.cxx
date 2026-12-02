@@ -47,10 +47,10 @@ void RModel::ComputeEltwiseFusionGroups() {
    fOpToFusionGroupIdx.clear();
    fFusionIntermediateTensors.clear();
 
-   // Includes only operators emitted as parsed; a lowered or suppressed operator emits no
-   // float kernel to fuse. Readers are counted over the emitted view.
-   auto emittedAsParsed = [this](size_t i) {
-      return !IsOperatorLowered(i) && GetEmittedOperatorAt(i) != nullptr && fSkipOperators.count(i) == 0;
+   // Works on the emitted view: a lowered operator (e.g. a quantized element-wise kernel) takes
+   // part as itself, and a suppressed operator emits nothing.
+   auto emitted = [this](size_t i) {
+      return GetEmittedOperatorAt(i) != nullptr && fSkipOperators.count(i) == 0;
    };
 
    // Build tensor -> consumer op indices map (an op reading a tensor twice counts once)
@@ -83,12 +83,12 @@ void RModel::ComputeEltwiseFusionGroups() {
          return GetTensorShape(name);
       return std::nullopt;
    };
-   auto outputOf = [this](size_t i) { return std::string(fOperators[i]->GetOpOutputTensors()[0]); };
+   auto outputOf = [this](size_t i) { return std::string(GetEmittedOperatorAt(i)->GetOpOutputTensors()[0]); };
 
    // A chain step: an element-wise op with an expression for all its inputs and one output, all
    // shapes static, every input broadcasting to the output.
    auto isStep = [&](size_t i) {
-      const ROperator &op = *fOperators[i];
+      const ROperator &op = *GetEmittedOperatorAt(i);
       if (!op.IsElementwise() || op.GetOpOutputTensors().size() != 1)
          return false;
       if (op.GetElementwiseExpr(std::vector<std::string>(op.GetOpInputTensors().size(), "x")).empty())
@@ -115,7 +115,7 @@ void RModel::ComputeEltwiseFusionGroups() {
    std::vector<bool> opAssigned(fOperators.size(), false);
 
    for (size_t i = 0; i < fOperators.size(); i++) {
-      if (opAssigned[i] || !emittedAsParsed(i)) continue;
+      if (opAssigned[i] || !emitted(i)) continue;
       opAssigned[i] = true;
 
       EltwiseFusionGroup group;
@@ -131,7 +131,7 @@ void RModel::ComputeEltwiseFusionGroups() {
             if (!isFuseSafe(curOut)) break;
             size_t nextIdx = tensorConsumers.find(curOut)->second[0];
             if (nextIdx != nextEmitted(current)) break;
-            if (opAssigned[nextIdx] || !emittedAsParsed(nextIdx) || !isStep(nextIdx)) break;
+            if (opAssigned[nextIdx] || !emitted(nextIdx) || !isStep(nextIdx)) break;
             // The chain value is not broadcast: the next step's output has its shape.
             if (staticShape(outputOf(nextIdx)) != staticShape(curOut)) break;
 
@@ -142,7 +142,7 @@ void RModel::ComputeEltwiseFusionGroups() {
       }
 
       // Output tensor is the last op's output
-      auto lastOutputs = fOperators[current]->GetOpOutputTensors();
+      auto lastOutputs = GetEmittedOperatorAt(current)->GetOpOutputTensors();
       group.outputTensor = lastOutputs.empty() ? "" : std::string(lastOutputs[0]);
 
       if (group.isFused()) {
@@ -150,7 +150,7 @@ void RModel::ComputeEltwiseFusionGroups() {
          group.numElements = ConvertShapeToLength(group.outputShape);
          // The tensors the chain reads from outside: every input but the previous step's output.
          for (size_t k = 0; k < group.opIndices.size(); ++k) {
-            for (const auto &in : fOperators[group.opIndices[k]]->GetOpInputTensors()) {
+            for (const auto &in : GetEmittedOperatorAt(group.opIndices[k])->GetOpInputTensors()) {
                const std::string name(in);
                if (k > 0 && name == outputOf(group.opIndices[k - 1]))
                   continue;
@@ -778,9 +778,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             // a<j> for an outside input.
             auto argumentsOf = [&](size_t k, const std::string &chainValue) {
                const std::string previous =
-                  k == 0 ? "" : std::string(fOperators[grp.opIndices[k - 1]]->GetOpOutputTensors()[0]);
+                  k == 0 ? "" : std::string(GetEmittedOperatorAt(grp.opIndices[k - 1])->GetOpOutputTensors()[0]);
                std::vector<std::string> args;
-               for (const auto &in : fOperators[grp.opIndices[k]]->GetOpInputTensors()) {
+               for (const auto &in : GetEmittedOperatorAt(grp.opIndices[k])->GetOpInputTensors()) {
                   const std::string name(in);
                   args.push_back(k > 0 && name == previous ? chainValue : "a" + std::to_string(inputIndex(name)));
                }
@@ -804,7 +804,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             for (const auto &in : grp.inputTensors)
                typeChanges |= GetTensorType(in) != inType;
             for (size_t opIdx : grp.opIndices)
-               typeChanges |= GetTensorType(std::string(fOperators[opIdx]->GetOpOutputTensors()[0])) != inType;
+               typeChanges |= GetTensorType(std::string(GetEmittedOperatorAt(opIdx)->GetOpOutputTensors()[0])) != inType;
             fGC += "\n//------ FUSED_ELTWISE_KERNEL" + sfx + "\n";
             fGC += "struct FusedEltwiseKernel" + sfx + " {\n";
             if (!typeChanges) {
@@ -816,9 +816,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
                fGC += SP + SP + "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
                fGC += SP + SP + "if (idx < n) {\n";
                fGC += loads("T");
-               fGC += SP + SP + SP + "T v = " + fOperators[grp.opIndices[0]]->GetElementwiseExpr(argumentsOf(0, "")) + ";\n";
+               fGC += SP + SP + SP + "T v = " + GetEmittedOperatorAt(grp.opIndices[0])->GetElementwiseExpr(argumentsOf(0, "")) + ";\n";
                for (size_t k = 1; k < grp.opIndices.size(); ++k)
-                  fGC += SP + SP + SP + "v = " + fOperators[grp.opIndices[k]]->GetElementwiseExpr(argumentsOf(k, "v")) + ";\n";
+                  fGC += SP + SP + SP + "v = " + GetEmittedOperatorAt(grp.opIndices[k])->GetElementwiseExpr(argumentsOf(k, "v")) + ";\n";
                fGC += SP + SP + SP + "out[idx] = v;\n";
             } else {
                std::string typenames, params;
@@ -832,7 +832,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
                fGC += SP + SP + "if (idx < n) {\n";
                fGC += loads("TIn");
                for (size_t k = 0; k < grp.opIndices.size(); ++k) {
-                  const ROperator &step = *fOperators[grp.opIndices[k]];
+                  const ROperator &step = *GetEmittedOperatorAt(grp.opIndices[k]);
                   const std::string v = "v" + std::to_string(k + 1);
                   const std::string expr = step.GetElementwiseExpr(argumentsOf(k, "v" + std::to_string(k)));
                   // A boundary's expression carries its exact type (codes or float).
