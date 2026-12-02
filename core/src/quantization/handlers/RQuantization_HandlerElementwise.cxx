@@ -5,6 +5,17 @@
 
 namespace SOFIE {
 
+const char *ElementwiseHandler::Name() const
+{
+   switch (fOp) {
+   case EQuantElementwiseOp::Add: return "elementwise-add";
+   case EQuantElementwiseOp::Sub: return "elementwise-sub";
+   case EQuantElementwiseOp::Mul: return "elementwise-mul";
+   case EQuantElementwiseOp::Div: return "elementwise-div";
+   }
+   return "elementwise";
+}
+
 // Accepts each operand in the form it arrives in; codes on any kernel grid are read
 // independently of the other operand.
 QuantForms ElementwiseHandler::AcceptedInputForms(const QuantContext &ctx, std::size_t input) const
@@ -30,8 +41,7 @@ bool ElementwiseHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       return false;
    const auto &graph = ctx.Graph();
    auto op = std::make_unique<ROperator_QuantizedElementwise>(
-      fMultiply ? ROperator_QuantizedElementwise::EOp::Mul : ROperator_QuantizedElementwise::EOp::Add,
-      decision.inputs[0], decision.inputs[1], decision.outputs[0].tensor, QuantStorePlan::For(decision.outputs[0]),
+      fOp, decision.inputs[0], decision.inputs[1], decision.outputs[0].tensor, QuantStorePlan::For(decision.outputs[0]),
       graph.Shape(ctx.op.Input(0)), graph.Shape(ctx.op.Input(1)), graph.Shape(ctx.op.Output(0)));
    op->fName = ctx.op.op.Name();
    rewriter.Replace(ctx.op.index, std::move(op));

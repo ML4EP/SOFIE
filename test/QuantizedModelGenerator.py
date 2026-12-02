@@ -1778,7 +1778,7 @@ def emit_fp16_conv(depthwise):
 def emit_fp16_elementwise(op):
     # Cast(x[8,16]) <op> c16[1,16], broadcast over rows.
     rows, cols = 8, 16
-    values = [_fp16_b(i) for i in range(cols)] if op == "Add" else [1.25 + (i % 3) * 0.5 for i in range(cols)]
+    values = [_fp16_b(i) for i in range(cols)] if op in ("Add", "Sub") else [1.25 + (i % 3) * 0.5 for i in range(cols)]
     emit21(f"FP16_NativeElementwise{op}",
            [cast("x", "x16", F16), node(op, ["x16", "c16"], ["r"]), cast("r", "y", F32)],
            [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])],
@@ -1878,7 +1878,9 @@ def emit_fp16_family():
     emit_fp16_conv(depthwise=False)
     emit_fp16_conv(depthwise=True)
     emit_fp16_elementwise("Add")
+    emit_fp16_elementwise("Sub")
     emit_fp16_elementwise("Mul")
+    emit_fp16_elementwise("Div")
     emit_fp16_gather()
     emit_fp16_movement_carrier()
     emit_fp16_normalizations()

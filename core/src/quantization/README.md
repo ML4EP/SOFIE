@@ -146,7 +146,7 @@ Registered handlers (`handlers/RQuantization_HandlerRegistry.cxx`):
 | `FusibleFloatHandler` | Softmax, LayerNormalization | the float operator decoding its input / encoding its output in place |
 | `DenseLinearHandler` | Gemm (and MatMul, parsed as Gemm) | `ROperator_QuantizedDenseLinear` (sofieBLAS int8 / fp8 matmul) |
 | `ConvHandler` | Conv (1D/2D, NCHW, groups) | `ROperator_QuantizedConv` (im2col + sofieBLAS, or a direct kernel) |
-| `ElementwiseHandler` | Add, Mul | `ROperator_QuantizedElementwise` |
+| `ElementwiseHandler` | Add, Sub, Mul, Div | `ROperator_QuantizedElementwise` |
 | `GatherTableHandler` | Gather on a constant table | `ROperator_QuantizedGather` |
 
 What each arithmetic family lowers:

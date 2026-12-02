@@ -1,4 +1,5 @@
 #include "SOFIE/quantization/handlers/RQuantization_Handlers.hxx"
+#include "SOFIE/quantization/lowered/ROperator_QuantizedElementwise.hxx"
 
 #include "SOFIE/ROperator_BasicBinary.hxx"
 #include "SOFIE/ROperator_Clip.hxx"
@@ -46,8 +47,14 @@ const QuantOpHandlerRegistry &QuantOpHandlerRegistry::Default()
       // Arithmetic families, lowered to quantized operators.
       r.Register<ROperator_Gemm<float>>(std::make_shared<DenseLinearHandler>());
       r.Register<ROperator_Conv<float>>(std::make_shared<ConvHandler>());
-      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Add>>(std::make_shared<ElementwiseHandler>(false));
-      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Mul>>(std::make_shared<ElementwiseHandler>(true));
+      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Add>>(
+         std::make_shared<ElementwiseHandler>(EQuantElementwiseOp::Add));
+      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Sub>>(
+         std::make_shared<ElementwiseHandler>(EQuantElementwiseOp::Sub));
+      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Mul>>(
+         std::make_shared<ElementwiseHandler>(EQuantElementwiseOp::Mul));
+      r.Register<ROperator_BasicBinary<float, EBasicBinaryOperator::Div>>(
+         std::make_shared<ElementwiseHandler>(EQuantElementwiseOp::Div));
       r.Register<ROperator_Gather>(std::make_shared<GatherTableHandler>());
       return r;
    }();

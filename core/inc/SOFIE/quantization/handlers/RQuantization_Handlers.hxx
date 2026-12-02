@@ -6,6 +6,8 @@
 
 #include "SOFIE/quantization/handlers/RQuantization_Handler.hxx"
 
+#include <cstdint>
+
 namespace SOFIE {
 
 // ---- generic --------------------------------------------------------------------------
@@ -52,18 +54,21 @@ public:
 
 // ---- families -------------------------------------------------------------------------
 
-// Elementwise Add / Mul: operands in any form (codes decoded on their grid), any per-tensor
-// output grid. Lowered to ROperator_QuantizedElementwise as an Alpaka kernel.
+// Defined in ROperator_QuantizedElementwise.hxx.
+enum class EQuantElementwiseOp : std::uint8_t;
+
+// Elementwise Add / Sub / Mul / Div: operands in any form (codes decoded on their grid), any
+// per-tensor output grid. Lowered to ROperator_QuantizedElementwise as an Alpaka kernel.
 class ElementwiseHandler final : public IQuantOpHandler {
 public:
-   explicit ElementwiseHandler(bool multiply) : fMultiply(multiply) {}
-   const char *Name() const override { return fMultiply ? "elementwise-mul" : "elementwise-add"; }
+   explicit ElementwiseHandler(EQuantElementwiseOp op) : fOp(op) {}
+   const char *Name() const override;
    QuantForms AcceptedInputForms(const QuantContext &ctx, std::size_t input) const override;
    QuantForms OfferedOutputForms(const QuantContext &ctx, std::size_t output, const QuantSpec &target) const override;
    bool Lower(const QuantContext &ctx, const LoweringDecision &decision, QuantRewriter &rewriter) const override;
 
 private:
-   bool fMultiply;
+   EQuantElementwiseOp fOp;
 };
 
 // Gather from a quantized constant table: the gathered codes stay on the table's grid.

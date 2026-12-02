@@ -1,7 +1,7 @@
 #ifndef SOFIE_ROPERATOR_QUANTIZEDELEMENTWISE
 #define SOFIE_ROPERATOR_QUANTIZEDELEMENTWISE
 
-// Quantized elementwise Add / Mul on operands in any decided form (int8/uint8/float8 codes decoded
+// Quantized elementwise Add / Sub / Mul / Div on operands in any decided form (int8/uint8/float8 codes decoded
 // on their own grid, floats read directly), computed in double and stored per a QuantStorePlan.
 // Multidirectional broadcasting follows ROperator_BasicBinary: operand extents are right-aligned
 // and a size-1 axis broadcasts through a zero stride.
@@ -10,16 +10,39 @@
 
 namespace SOFIE {
 
-class ROperator_QuantizedElementwise final : public ROperator_QuantLowered {
-public:
-   enum class EOp { Add, Mul };
+// The binary operation of a quantized elementwise operator.
+enum class EQuantElementwiseOp : std::uint8_t { Add, Sub, Mul, Div };
 
-private:
-   EOp fOp;
+// Returns the ONNX name of `op`.
+inline const char *QuantElementwiseOpName(EQuantElementwiseOp op)
+{
+   switch (op) {
+   case EQuantElementwiseOp::Add: return "Add";
+   case EQuantElementwiseOp::Sub: return "Sub";
+   case EQuantElementwiseOp::Mul: return "Mul";
+   case EQuantElementwiseOp::Div: return "Div";
+   }
+   return "?";
+}
+
+class ROperator_QuantizedElementwise final : public ROperator_QuantLowered {
+   EQuantElementwiseOp fOp;
    QuantBinding fA, fB;
    std::string fY;
    QuantStorePlan fStore;
    std::vector<std::size_t> fShapeA, fShapeB, fShapeY;
+
+   // Returns the operation on the decoded operands `va` and `vb`.
+   std::string Expression() const
+   {
+      switch (fOp) {
+      case EQuantElementwiseOp::Add: return "va + vb";
+      case EQuantElementwiseOp::Sub: return "va - vb";
+      case EQuantElementwiseOp::Mul: return "va * vb";
+      case EQuantElementwiseOp::Div: return "va / vb";
+      }
+      throw std::logic_error("SOFIE quantization: unknown elementwise operation");
+   }
 
    // Returns the operand offset for output element `idx`: `idx` itself when the operand has the
    // output's shape, the broadcast mixed-radix offset otherwise.
@@ -44,7 +67,7 @@ private:
    }
 
 public:
-   ROperator_QuantizedElementwise(EOp op, QuantBinding a, QuantBinding b, std::string y, QuantStorePlan store,
+   ROperator_QuantizedElementwise(EQuantElementwiseOp op, QuantBinding a, QuantBinding b, std::string y, QuantStorePlan store,
                                   std::vector<std::size_t> shapeA, std::vector<std::size_t> shapeB,
                                   std::vector<std::size_t> shapeY)
       : fOp(op), fA(std::move(a)), fB(std::move(b)), fY(std::move(y)), fStore(std::move(store)),
@@ -66,7 +89,7 @@ public:
       op += SP + SP + SP + "if (idx >= n) return;\n";
       op += SP + SP + SP + "double const va = " + QuantLoadExpression(fA, "a[" + OffsetExpression(fShapeA) + "]") + ";\n";
       op += SP + SP + SP + "double const vb = " + QuantLoadExpression(fB, "b[" + OffsetExpression(fShapeB) + "]") + ";\n";
-      op += SP + SP + SP + "double v = " + std::string(fOp == EOp::Add ? "va + vb" : "va * vb") + ";\n";
+      op += SP + SP + SP + "double v = " + Expression() + ";\n";
       op += fStore.Statements("v", "y[idx]", SP + SP + SP);
       op += SP + SP + "}\n" + SP + "};\n";
       return op;
