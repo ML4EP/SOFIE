@@ -21,6 +21,8 @@
 #include "input_models/references/Logic_BitwiseXor_input.ref.hxx"
 #include "input_models/references/Logic_BitwiseNot.ref.hxx"
 #include "input_models/references/Logic_BitwiseNot_input.ref.hxx"
+#include "Logic_AndNot_FromONNX_GPU_ALPAKA.hxx"
+#include "input_models/references/Logic_AndNot.ref.hxx"
 #include "AddBroadcast1_FromONNX_GPU_ALPAKA.hxx"
 #include "input_models/references/AddBroadcast1.ref.hxx"
 #include "Equal_FromONNX_GPU_ALPAKA.hxx"
@@ -484,6 +486,30 @@ TEST_F(SofieAlpakaTest, Logic_And)
 
    uint8_t* res = reinterpret_cast<uint8_t*>(alpaka::getPtrNative(result_h));
    uint8_t* ref = Logic_And_ExpectedOutput::outputs;
+   for (std::size_t i = 0; i < N; ++i)
+      EXPECT_EQ(res[i], ref[i]) << "  index=" << i;
+}
+
+// ── Logic_AndNot: 4×4 bool, And then Not ──────────────────────────────────
+// The element-wise fusion must not start a chain at the binary And: a fused kernel reads one
+// input, so it would compute Not(And(a, a)).
+TEST_F(SofieAlpakaTest, Logic_AndNot)
+{
+   constexpr std::size_t N = 16;
+   auto d_a = makeDeviceBuf<uint8_t>(host, device, queue, Logic_And_Input::data_a, N);
+   auto d_b = makeDeviceBuf<uint8_t>(host, device, queue, Logic_And_Input::data_b, N);
+
+   auto result_h = alpaka::allocBuf<uint8_t, Idx>(host, Ext1D::all(Idx{N}));
+   {
+      SOFIE_Logic_AndNot::Session<alpaka::TagGpuCudaRt> session;
+      auto result = session.infer(d_a, d_b);
+      alpaka::wait(queue);
+      alpaka::memcpy(queue, result_h, result);
+      alpaka::wait(queue);
+   }
+
+   uint8_t* res = reinterpret_cast<uint8_t*>(alpaka::getPtrNative(result_h));
+   uint8_t* ref = Logic_AndNot_ExpectedOutput::outputs;
    for (std::size_t i = 0; i < N; ++i)
       EXPECT_EQ(res[i], ref[i]) << "  index=" << i;
 }

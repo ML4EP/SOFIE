@@ -12,6 +12,7 @@ Models created
   Logic_BitwiseOr.onnx    int32 input  3×5,   BitwiseOr
   Logic_BitwiseXor.onnx   int32 input  3×5,   BitwiseXor
   Logic_BitwiseNot.onnx   int32 input  2×3×4, BitwiseNot
+  Logic_AndNot.onnx       bool  input  4×4,   And then Not
 
 Usage:
     cd <repo>/SOFIE/core/test/input_models
@@ -212,5 +213,27 @@ with open(inp_path, "w") as f:
     )
     f.write(content)
 print(f"  → input ref {inp_path}")
+
+
+# And then Not: a binary op followed by a unary one. The GPU element-wise fusion must not
+# start a chain at the binary And (it reads only one input in a fused kernel). The inputs are
+# Logic_And's, so the test reuses Logic_And_Input.
+name = "Logic_AndNot"
+a = helper.make_tensor_value_info("input_a", TensorProto.BOOL, BOOL_SHAPE)
+b = helper.make_tensor_value_info("input_b", TensorProto.BOOL, BOOL_SHAPE)
+y = helper.make_tensor_value_info("output", TensorProto.BOOL, BOOL_SHAPE)
+graph = helper.make_graph([helper.make_node("And", ["input_a", "input_b"], ["both"]),
+                           helper.make_node("Not", ["both"], ["output"])], name, [a, b], [y])
+model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+model.ir_version = 7
+onnx.checker.check_model(model)
+onnx_path = os.path.join(OUT_DIR, f"{name}.onnx")
+onnx.save(model, onnx_path)
+print(f"Saved {onnx_path}")
+
+ref_path = os.path.join(REF_DIR, f"{name}.ref.hxx")
+with open(ref_path, "w") as f:
+    f.write(ref_header(name, np.logical_not(np.logical_and(bool_a, bool_b)).astype(np.uint8), "bool"))
+print(f"  → reference {ref_path}")
 
 print("\nAll Logic test models and references generated successfully.")

@@ -83,9 +83,10 @@ void RModel::ComputeEltwiseFusionGroups() {
       auto firstInputs = fOperators[i]->GetOpInputTensors();
       group.inputTensor = firstInputs.empty() ? "" : std::string(firstInputs[0]);
 
-      // Extend chain: only if CURRENT op is elementwise and its single output can be fused
+      // Extend chain: only if CURRENT op is elementwise and its single output can be fused.
+      // A fused kernel reads one tensor, so the chain starts only at an op with a single input.
       size_t current = i;
-      while (fOperators[current]->IsElementwise()) {
+      while (firstInputs.size() == 1 && fOperators[current]->IsElementwise()) {
          auto curOutputs = fOperators[current]->GetOpOutputTensors();
          if (curOutputs.size() != 1) break;
          std::string curOut = std::string(curOutputs[0]);
