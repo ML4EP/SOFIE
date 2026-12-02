@@ -6,8 +6,6 @@
 
 #include "SOFIE/quantization/handlers/RQuantization_Handler.hxx"
 
-#include <cstdint>
-
 namespace SOFIE {
 
 // ---- generic --------------------------------------------------------------------------
@@ -55,7 +53,7 @@ public:
 // ---- families -------------------------------------------------------------------------
 
 // Defined in ROperator_QuantizedElementwise.hxx.
-enum class EQuantElementwiseOp : std::uint8_t;
+enum class EQuantElementwiseOp;
 
 // Elementwise Add / Sub / Mul / Div: operands in any form (codes decoded on their grid), any
 // per-tensor output grid. Lowered to ROperator_QuantizedElementwise as an Alpaka kernel.

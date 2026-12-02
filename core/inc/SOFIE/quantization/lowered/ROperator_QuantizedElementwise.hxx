@@ -11,7 +11,7 @@
 namespace SOFIE {
 
 // The binary operation of a quantized elementwise operator.
-enum class EQuantElementwiseOp : std::uint8_t { Add, Sub, Mul, Div };
+enum class EQuantElementwiseOp { Add, Sub, Mul, Div };
 
 // Returns the ONNX name of `op`.
 inline const char *QuantElementwiseOpName(EQuantElementwiseOp op)
