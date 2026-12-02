@@ -1858,6 +1858,18 @@ def emit_fp16_residual():
             fp16_values("b3", [_fp16_b(i) + ((i * 5) % 7 - 3) * 2.0 ** -5 for i in range(k)], [k])])
 
 
+def emit_fp16_gelu():
+    # Gelu as torch exports it from a `model.half()` network: y = x * 0.5 * (1 + Erf(x / sqrt(2))),
+    # every node FLOAT16, with FLOAT16 graph input and output. x[8,64]; sqrt(2) is stored as its
+    # nearest fp16, 1.4140625, as torch stores it.
+    emit21("FP16_Gelu",
+           [node("Div", ["x", "sqrt2"], ["d"]), node("Erf", ["d"], ["e"]), node("Add", ["e", "one"], ["a"]),
+            node("Mul", ["x", "a"], ["m"]), node("Mul", ["m", "half"], ["y"])],
+           [vi("x", F16, [8, 64])], [vi("y", F16, [8, 64])],
+           [fp16_values("sqrt2", [1.4140625], []), fp16_values("one", [1.0], []),
+            fp16_values("half", [0.5], [])])
+
+
 def emit_fp16_family():
     emit_fp16_cast_roundtrip()
     emit_fp16_matmul_add()
@@ -1872,6 +1884,7 @@ def emit_fp16_family():
     emit_fp16_normalizations()
     emit_fp16_half_mlp()
     emit_fp16_residual()
+    emit_fp16_gelu()
 
 
 def main():

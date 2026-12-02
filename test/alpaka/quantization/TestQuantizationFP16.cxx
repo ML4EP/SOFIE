@@ -21,8 +21,11 @@
 #include "FP16_Softmax_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_HalfMLP_FromONNX_GPU_ALPAKA.hxx"
 #include "FP16_Residual_FromONNX_GPU_ALPAKA.hxx"
+#include "FP16_Gelu_FromONNX_GPU_ALPAKA.hxx"
 
 #include "SOFIE/quantization/spec/RQuantization_Codec.hxx"
+
+#include <iostream>
 
 namespace {
 
@@ -415,6 +418,39 @@ struct Fp16CodecKernel {
    }
 };
 } // namespace
+
+// Gelu as torch exports it from a `model.half()` network (emit_fp16_gelu):
+// y = x * 0.5 * (1 + Erf(x / sqrt(2))), every node FLOAT16. The reference follows ONNX Runtime:
+// each node computes in float from fp16 operands and rounds to fp16. The device erf may differ
+// from the host's by a float ulp, which can move a result by one fp16 ulp.
+TEST_F(QuantizationAlpakaTest, FP16GeluWithinOneUlp)
+{
+   constexpr std::size_t rows = 8, cols = 64;
+   const float sqrt2 = 1.4140625f;   // sqrt(2) as stored in fp16
+   std::vector<std::uint16_t> xBits(rows * cols);
+   std::vector<float> y(xBits.size());
+   for (std::size_t i = 0; i < xBits.size(); ++i) {
+      // fp16 values in about [-6, 6], fine fractions included.
+      const auto x = static_cast<float>(RoundToFp16((static_cast<double>((i * 37) % 1001) - 500.0) / 83.0));
+      xBits[i] = Fp16Bits(x);
+      const auto d = static_cast<float>(RoundToFp16(x / sqrt2));
+      const auto e = static_cast<float>(RoundToFp16(std::erf(d)));
+      const auto a = static_cast<float>(RoundToFp16(e + 1.0f));
+      const auto m = static_cast<float>(RoundToFp16(x * a));
+      y[i] = static_cast<float>(RoundToFp16(m * 0.5f));
+   }
+   auto x_d = ToDevice(xBits);
+   SOFIE_FP16_Gelu::Session<Gpu> model("FP16_Gelu_FromONNX_GPU_ALPAKA.dat");
+   const auto yBits = Infer<std::uint16_t>(model, y.size(), x_d);
+   std::vector<float> yValues(yBits.size());
+   std::size_t exact = 0;
+   for (std::size_t i = 0; i < yBits.size(); ++i) {
+      yValues[i] = static_cast<float>(Fp16Value(yBits[i]));
+      exact += yValues[i] == y[i];
+   }
+   ExpectWithinFp16Ulps(yValues, y, 1.0, "fp16 Gelu");
+   std::cout << "fp16 Gelu: " << exact << " of " << y.size() << " outputs match the reference exactly\n";
+}
 
 // The device conversions (cvt on CUDA) agree with the portable host codec: every fp16 bit
 // pattern decodes to the same value, and every fp16 value, every midpoint between neighbours

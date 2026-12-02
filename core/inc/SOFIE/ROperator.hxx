@@ -57,7 +57,8 @@ enum class OperatorKind {
    SDPA=37,
    MAMBA_SCAN=38,
    RWKV_WKV6=39,
-   GRIFFIN_RGLRU=40
+   GRIFFIN_RGLRU=40,
+   ERF=41
 };
 
 inline const char* toString(OperatorKind kind) {

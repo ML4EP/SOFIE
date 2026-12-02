@@ -678,6 +678,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       SOFIE::OperatorKind::RELU,
       SOFIE::OperatorKind::SIGMOID,
       SOFIE::OperatorKind::TANH,
+      SOFIE::OperatorKind::ERF,
       SOFIE::OperatorKind::SOFTMAX,
       SOFIE::OperatorKind::LEAKYRELU,
       SOFIE::OperatorKind::EINSUM,
