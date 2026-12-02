@@ -391,6 +391,43 @@ std::vector<size_t>  UTILITY::MultidirectionalBroadcastShape(std::vector<std::ve
 //    flag = 1: return shape is equal to A, we broadcast B
 //    flag = 2: return shape is equal to B we broadcast A
 //    flag = 3: return shape is common of two we broadcast A and B to output
+bool UTILITY::BroadcastsTo(const std::vector<size_t> &input, const std::vector<size_t> &output)
+{
+   if (input.size() > output.size())
+      return false;
+   const size_t offset = output.size() - input.size();
+   for (size_t i = 0; i < input.size(); ++i)
+      if (input[i] != 1 && input[i] != output[offset + i])
+         return false;
+   return true;
+}
+
+std::string UTILITY::BroadcastOffsetExpression(const std::vector<size_t> &input, const std::vector<size_t> &output,
+                                               const std::string &index)
+{
+   if (ConvertShapeToLength(input) == ConvertShapeToLength(output))
+      return index;
+   const size_t rank = output.size();
+   std::vector<size_t> extent(rank, 1);
+   for (size_t i = 0; i < input.size(); ++i)
+      extent[rank - input.size() + i] = input[i];
+   std::string expr;
+   size_t outStride = 1, inStride = 1;
+   for (size_t axis = rank; axis-- > 0;) {
+      if (extent[axis] != 1) {
+         std::string term = outStride == 1 ? index : "(" + index + " / " + std::to_string(outStride) + ")";
+         if (axis > 0)   // the outermost axis needs no modulo: index < the output's length
+            term = "(" + term + " % " + std::to_string(output[axis]) + ")";
+         if (inStride != 1)
+            term += " * " + std::to_string(inStride);
+         expr = expr.empty() ? term : expr + " + " + term;
+      }
+      inStride *= extent[axis];
+      outStride *= output[axis];
+   }
+   return expr.empty() ? "0" : expr;
+}
+
 std::pair<int, std::vector<size_t>>  UTILITY::MultidirectionalBroadcastShape(std::vector<size_t> & shapeA, std::vector<size_t> & shapeB)
 {
    size_t sizeA = shapeA.size();

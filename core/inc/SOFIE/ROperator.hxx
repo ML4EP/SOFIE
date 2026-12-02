@@ -184,10 +184,18 @@ public:
       return GetQuantizationMetadataPermutation(sourceShape.size());
    }
 
-   // Elementwise kernel fusion interface
+   // Elementwise kernel fusion interface. An element-wise op computes output element idx from
+   // each input's element at idx's broadcast offset, so the GPU fusion can chain it with others.
    virtual bool IsElementwise() const { return false; }
    // Returns the C++ expression applying this op to inputVar (a local T variable) for fused kernel generation
    virtual std::string GetElementwiseExpr(const std::string& /*inputVar*/) const { return ""; }
+   // Returns the expression for one output element from one expression per input, in
+   // GetOpInputTensors() order; the fused kernel has already applied the broadcast. A unary op
+   // implements GetElementwiseExpr(inputVar), to which this forwards.
+   virtual std::string GetElementwiseExpr(const std::vector<std::string> &inputs) const
+   {
+      return inputs.size() == 1 ? GetElementwiseExpr(inputs[0]) : "";
+   }
 
    //virtual void Forward_reference() = 0;
    //virtual void Forward_blas() = 0;

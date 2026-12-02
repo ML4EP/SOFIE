@@ -268,15 +268,20 @@ public:
 
    bool IsElementwise() const override { return true; }
 
-   std::string GetElementwiseExpr(const std::string& v) const override
+   // The inputs are x, then min and max when named (scalars, which the fused kernel loads). A
+   // constant bound is embedded as its value.
+   std::string GetElementwiseExpr(const std::vector<std::string> &inputs) const override
    {
+      const std::string &v = inputs[0];
+      const std::size_t minInput = 1;
+      const std::size_t maxInput = fNMin.empty() ? 1 : 2;
       std::string minExpr, maxExpr;
       if (fMinIsConstant)       minExpr = ToStringHighPrec(fMin);
-      else if (fHasMin)         minExpr = "tensor_" + fNMin + "[0]";
+      else if (fHasMin)         minExpr = inputs[minInput];
       else                      minExpr = "std::numeric_limits<" + TensorType<T>::Name() + ">::lowest()";
 
       if (fMaxIsConstant)       maxExpr = ToStringHighPrec(fMax);
-      else if (fHasMax)         maxExpr = "tensor_" + fNMax + "[0]";
+      else if (fHasMax)         maxExpr = inputs[maxInput];
       else                      maxExpr = "std::numeric_limits<" + TensorType<T>::Name() + ">::max()";
 
       std::string expr = fHasMax || fMaxIsConstant ? "std::min(" + maxExpr + ", " + v + ")" : v;

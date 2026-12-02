@@ -3,6 +3,7 @@
 #include <climits>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -49,17 +50,20 @@ void RModel::ComputeEltwiseFusionGroups() {
    // Includes only operators emitted as parsed; a lowered or suppressed operator emits no
    // float kernel to fuse. Readers are counted over the emitted view.
    auto emittedAsParsed = [this](size_t i) {
-      return !IsOperatorLowered(i) && GetEmittedOperatorAt(i) != nullptr;
+      return !IsOperatorLowered(i) && GetEmittedOperatorAt(i) != nullptr && fSkipOperators.count(i) == 0;
    };
 
-   // Build tensor -> consumer op indices map
+   // Build tensor -> consumer op indices map (an op reading a tensor twice counts once)
    std::unordered_map<std::string, std::vector<size_t>> tensorConsumers;
    for (size_t i = 0; i < fOperators.size(); i++) {
       const ROperator *emitted = GetEmittedOperatorAt(i);
       if (emitted == nullptr)
          continue;
-      for (const auto& name : emitted->GetOpInputTensors())
-         tensorConsumers[std::string(name)].push_back(i);
+      for (const auto& name : emitted->GetOpInputTensors()) {
+         auto &consumers = tensorConsumers[std::string(name)];
+         if (consumers.empty() || consumers.back() != i)
+            consumers.push_back(i);
+      }
    }
 
    // Returns true if tensorName is safe to treat as a fusion intermediate:
@@ -71,6 +75,43 @@ void RModel::ComputeEltwiseFusionGroups() {
       return it != tensorConsumers.end() && it->second.size() == 1;
    };
 
+   // Returns the shape of a tensor with a static shape and a device buffer, or none.
+   auto staticShape = [this](const std::string &name) -> std::optional<std::vector<size_t>> {
+      if (name.empty() || IsDynamicTensor(name))
+         return std::nullopt;
+      if (IsInitializedTensor(name) || IsReadyInputTensor(name) || fIntermediateTensorInfos.count(name) != 0)
+         return GetTensorShape(name);
+      return std::nullopt;
+   };
+   auto outputOf = [this](size_t i) { return std::string(fOperators[i]->GetOpOutputTensors()[0]); };
+
+   // A chain step: an element-wise op with an expression for all its inputs and one output, all
+   // shapes static, every input broadcasting to the output.
+   auto isStep = [&](size_t i) {
+      const ROperator &op = *fOperators[i];
+      if (!op.IsElementwise() || op.GetOpOutputTensors().size() != 1)
+         return false;
+      if (op.GetElementwiseExpr(std::vector<std::string>(op.GetOpInputTensors().size(), "x")).empty())
+         return false;
+      const auto y = staticShape(outputOf(i));
+      if (!y)
+         return false;
+      for (const auto &in : op.GetOpInputTensors()) {
+         const auto x = staticShape(std::string(in));
+         if (!x || !UTILITY::BroadcastsTo(*x, *y))
+            return false;
+      }
+      return true;
+   };
+
+   // Returns the next operator after i that emits code (suppressed ones emit nothing).
+   auto nextEmitted = [this](size_t i) {
+      size_t j = i + 1;
+      while (j < fOperators.size() && GetEmittedOperatorAt(j) == nullptr)
+         ++j;
+      return j;
+   };
+
    std::vector<bool> opAssigned(fOperators.size(), false);
 
    for (size_t i = 0; i < fOperators.size(); i++) {
@@ -80,40 +121,43 @@ void RModel::ComputeEltwiseFusionGroups() {
       EltwiseFusionGroup group;
       group.opIndices.push_back(i);
 
-      auto firstInputs = fOperators[i]->GetOpInputTensors();
-      group.inputTensor = firstInputs.empty() ? "" : std::string(firstInputs[0]);
-
-      // Extend chain: only if CURRENT op is elementwise and its single output can be fused.
-      // A fused kernel reads one tensor, so the chain starts only at an op with a single input.
+      // Extend the chain while the current step's output is read only by the next emitted op,
+      // itself a step. That op may read other tensors too; adjacency means they were all
+      // produced before the chain's first op, where the fused kernel is launched.
       size_t current = i;
-      while (firstInputs.size() == 1 && fOperators[current]->IsElementwise()) {
-         auto curOutputs = fOperators[current]->GetOpOutputTensors();
-         if (curOutputs.size() != 1) break;
-         std::string curOut = std::string(curOutputs[0]);
-         if (!isFuseSafe(curOut)) break;
+      if (isStep(i)) {
+         while (true) {
+            const std::string curOut = outputOf(current);
+            if (!isFuseSafe(curOut)) break;
+            size_t nextIdx = tensorConsumers.find(curOut)->second[0];
+            if (nextIdx != nextEmitted(current)) break;
+            if (opAssigned[nextIdx] || !emittedAsParsed(nextIdx) || !isStep(nextIdx)) break;
+            // The chain value is not broadcast: the next step's output has its shape.
+            if (staticShape(outputOf(nextIdx)) != staticShape(curOut)) break;
 
-         size_t nextIdx = tensorConsumers.find(curOut)->second[0];
-         // Must be strictly the next op in sequence and itself elementwise with single input
-         if (nextIdx != current + 1) break;
-         if (opAssigned[nextIdx] || !emittedAsParsed(nextIdx)) break;
-         if (!fOperators[nextIdx]->IsElementwise()) break;
-         auto nextInputs = fOperators[nextIdx]->GetOpInputTensors();
-         if (nextInputs.size() != 1) break;
-
-         opAssigned[nextIdx] = true;
-         group.opIndices.push_back(nextIdx);
-         current = nextIdx;
+            opAssigned[nextIdx] = true;
+            group.opIndices.push_back(nextIdx);
+            current = nextIdx;
+         }
       }
 
       // Output tensor is the last op's output
       auto lastOutputs = fOperators[current]->GetOpOutputTensors();
       group.outputTensor = lastOutputs.empty() ? "" : std::string(lastOutputs[0]);
 
-      // Element count from intermediate tensor info (all op outputs are intermediates)
-      if (!group.outputTensor.empty()) {
-         auto it = fIntermediateTensorInfos.find(group.outputTensor);
-         if (it != fIntermediateTensorInfos.end())
-            group.numElements = ConvertShapeToLength(it->second.shape);
+      if (group.isFused()) {
+         group.outputShape = *staticShape(group.outputTensor);
+         group.numElements = ConvertShapeToLength(group.outputShape);
+         // The tensors the chain reads from outside: every input but the previous step's output.
+         for (size_t k = 0; k < group.opIndices.size(); ++k) {
+            for (const auto &in : fOperators[group.opIndices[k]]->GetOpInputTensors()) {
+               const std::string name(in);
+               if (k > 0 && name == outputOf(group.opIndices[k - 1]))
+                  continue;
+               if (std::find(group.inputTensors.begin(), group.inputTensors.end(), name) == group.inputTensors.end())
+                  group.inputTensors.push_back(name);
+            }
+         }
       }
 
       size_t gIdx = fEltwiseFusionGroups.size();
@@ -122,11 +166,8 @@ void RModel::ComputeEltwiseFusionGroups() {
 
       // Mark all-but-last outputs as fusion intermediates (skip allocation)
       if (group.isFused()) {
-         for (size_t k = 0; k + 1 < group.opIndices.size(); k++) {
-            auto midOuts = fOperators[group.opIndices[k]]->GetOpOutputTensors();
-            if (!midOuts.empty())
-               fFusionIntermediateTensors.insert(std::string(midOuts[0]));
-         }
+         for (size_t k = 0; k + 1 < group.opIndices.size(); k++)
+            fFusionIntermediateTensors.insert(outputOf(group.opIndices[k]));
       }
 
       fEltwiseFusionGroups.push_back(std::move(group));
@@ -546,8 +587,11 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
             fusedCode += SP + SP + "auto const elementsPerThread_fused" + sfx + " = Vec::all(static_cast<Idx>(1));\n";
             fusedCode += SP + SP + "auto const elementsPerGrid_fused" + sfx + " = Vec::all(Idx{" + std::to_string(grp.numElements) + "});\n";
             fusedCode += SP + SP + "auto const workDiv_fused" + sfx + " = sofie_workdiv(elementsPerGrid_fused" + sfx + ");\n";
+            std::string pointers;
+            for (const auto &in : grp.inputTensors)
+               pointers += ", alpaka::getPtrNative(deviceBuf_" + in + ")";
             fusedCode += SP + SP + "auto task_fused" + sfx + " = alpaka::createTaskKernel<Acc>(workDiv_fused" + sfx + ", " + kname +
-                   ", alpaka::getPtrNative(deviceBuf_" + grp.inputTensor + "), alpaka::getPtrNative(deviceBuf_" + grp.outputTensor +
+                   pointers + ", alpaka::getPtrNative(deviceBuf_" + grp.outputTensor +
                    "), static_cast<Idx>(" + std::to_string(grp.numElements) + "));\n";
             fusedCode += SP + SP + "alpaka::enqueue(queue, task_fused" + sfx + ");\n";
             fusedCode += SP + "}\n";
@@ -724,34 +768,73 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          if (fEltwiseFusionGroups[gIdx].opIndices[0] == id && !fusedGroupsEmitted.count(gIdx)) {
             const auto& grp = fEltwiseFusionGroups[gIdx];
             std::string sfx = grp.suffix();
-            // A chain whose element type changes (e.g. across a quantization boundary) reads TIn,
+            // Each outside input j is loaded once into a<j>, at its broadcast offset.
+            const size_t nIn = grp.inputTensors.size();
+            auto inputIndex = [&](const std::string &name) {
+               return static_cast<size_t>(std::find(grp.inputTensors.begin(), grp.inputTensors.end(), name) -
+                                          grp.inputTensors.begin());
+            };
+            // Returns step k's argument expressions: `chainValue` for the previous step's output,
+            // a<j> for an outside input.
+            auto argumentsOf = [&](size_t k, const std::string &chainValue) {
+               const std::string previous =
+                  k == 0 ? "" : std::string(fOperators[grp.opIndices[k - 1]]->GetOpOutputTensors()[0]);
+               std::vector<std::string> args;
+               for (const auto &in : fOperators[grp.opIndices[k]]->GetOpInputTensors()) {
+                  const std::string name(in);
+                  args.push_back(k > 0 && name == previous ? chainValue : "a" + std::to_string(inputIndex(name)));
+               }
+               return args;
+            };
+            auto loads = [&](const std::string &typePrefix) {
+               std::string code;
+               for (size_t j = 0; j < nIn; ++j) {
+                  const std::string type = typePrefix == "T" ? "T" : typePrefix + std::to_string(j);
+                  code += SP + SP + SP + type + " const a" + std::to_string(j) + " = in" + std::to_string(j) + "[" +
+                          UTILITY::BroadcastOffsetExpression(GetTensorShape(grp.inputTensors[j]), grp.outputShape, "idx") +
+                          "];\n";
+               }
+               return code;
+            };
+            // A chain whose element type changes (e.g. across a quantization boundary) reads TIn<j>,
             // writes TOut and types each step as the tensor it replaces, so the fused kernel rounds
             // exactly where the separate kernels do.
-            const ETensorType inType = GetTensorType(grp.inputTensor);
+            const ETensorType inType = GetTensorType(grp.inputTensors[0]);
             bool typeChanges = false;
+            for (const auto &in : grp.inputTensors)
+               typeChanges |= GetTensorType(in) != inType;
             for (size_t opIdx : grp.opIndices)
                typeChanges |= GetTensorType(std::string(fOperators[opIdx]->GetOpOutputTensors()[0])) != inType;
             fGC += "\n//------ FUSED_ELTWISE_KERNEL" + sfx + "\n";
             fGC += "struct FusedEltwiseKernel" + sfx + " {\n";
             if (!typeChanges) {
+               std::string params;
+               for (size_t j = 0; j < nIn; ++j)
+                  params += "T const* __restrict__ in" + std::to_string(j) + ", ";
                fGC += SP + "template<typename TAcc, typename T>\n";
-               fGC += SP + "ALPAKA_FN_ACC void operator()(TAcc const& acc, T const* __restrict__ data, T* __restrict__ out, std::size_t n) const {\n";
+               fGC += SP + "ALPAKA_FN_ACC void operator()(TAcc const& acc, " + params + "T* __restrict__ out, std::size_t n) const {\n";
                fGC += SP + SP + "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
                fGC += SP + SP + "if (idx < n) {\n";
-               fGC += SP + SP + SP + "T v = data[idx];\n";
-               for (size_t opIdx : grp.opIndices)
-                  fGC += SP + SP + SP + "v = " + fOperators[opIdx]->GetElementwiseExpr("v") + ";\n";
+               fGC += loads("T");
+               fGC += SP + SP + SP + "T v = " + fOperators[grp.opIndices[0]]->GetElementwiseExpr(argumentsOf(0, "")) + ";\n";
+               for (size_t k = 1; k < grp.opIndices.size(); ++k)
+                  fGC += SP + SP + SP + "v = " + fOperators[grp.opIndices[k]]->GetElementwiseExpr(argumentsOf(k, "v")) + ";\n";
                fGC += SP + SP + SP + "out[idx] = v;\n";
             } else {
-               fGC += SP + "template<typename TAcc, typename TIn, typename TOut>\n";
-               fGC += SP + "ALPAKA_FN_ACC void operator()(TAcc const& acc, TIn const* __restrict__ data, TOut* __restrict__ out, std::size_t n) const {\n";
+               std::string typenames, params;
+               for (size_t j = 0; j < nIn; ++j) {
+                  typenames += ", typename TIn" + std::to_string(j);
+                  params += "TIn" + std::to_string(j) + " const* __restrict__ in" + std::to_string(j) + ", ";
+               }
+               fGC += SP + "template<typename TAcc" + typenames + ", typename TOut>\n";
+               fGC += SP + "ALPAKA_FN_ACC void operator()(TAcc const& acc, " + params + "TOut* __restrict__ out, std::size_t n) const {\n";
                fGC += SP + SP + "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
                fGC += SP + SP + "if (idx < n) {\n";
-               fGC += SP + SP + SP + "const TIn v0 = data[idx];\n";
+               fGC += loads("TIn");
                for (size_t k = 0; k < grp.opIndices.size(); ++k) {
                   const ROperator &step = *fOperators[grp.opIndices[k]];
                   const std::string v = "v" + std::to_string(k + 1);
-                  const std::string expr = step.GetElementwiseExpr("v" + std::to_string(k));
+                  const std::string expr = step.GetElementwiseExpr(argumentsOf(k, "v" + std::to_string(k)));
                   // A boundary's expression carries its exact type (codes or float).
                   if (step.IsQuantizationBoundary()) {
                      fGC += SP + SP + SP + "const auto " + v + " = " + expr + ";\n";

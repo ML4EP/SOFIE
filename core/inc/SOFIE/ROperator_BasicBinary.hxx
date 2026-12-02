@@ -609,6 +609,17 @@ public:
       return op;
    }
 
+   // Element-wise for the GPU fusion when its kernel is plain arithmetic: not constant-folded, no
+   // carrier operand decoded at the load and no boundary snapped at the store.
+   bool IsElementwise() const override
+   {
+      return !fIsOutputConstant && !fFakeQuantGrid && !fInputGridA && !fInputGridB;
+   }
+   std::string GetElementwiseExpr(const std::vector<std::string> &inputs) const override
+   {
+      return BinaryOperatorTrait<T, Op>::Op(inputs[0], inputs[1]);
+   }
+
    std::string Generate_GPU_Kernel_Definitions_ALPAKA(std::string OpName) {
       if (fIsOutputConstant)
          return "";

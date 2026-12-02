@@ -412,6 +412,15 @@ std::vector<size_t> UnidirectionalBroadcastShape(std::vector<size_t> &, std::vec
 
 std::pair<int, std::vector<Dim>> MultidirectionalBroadcastShape(std::vector<Dim> &, std::vector<Dim> &);
 
+// Returns whether `input` broadcasts to `output` (ONNX multidirectional rules: extents are
+// right-aligned, and each is 1 or the output's).
+bool BroadcastsTo(const std::vector<size_t> &input, const std::vector<size_t> &output);
+// Returns the C++ expression for the offset into `input` of output element `index`, where
+// `input` broadcasts to `output`: `index` itself when both have the same length, the
+// mixed-radix offset (a size-1 axis contributes nothing) otherwise.
+std::string BroadcastOffsetExpression(const std::vector<size_t> &input, const std::vector<size_t> &output,
+                                      const std::string &index);
+
 
 
 template<typename T>

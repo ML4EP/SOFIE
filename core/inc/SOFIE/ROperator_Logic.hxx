@@ -224,6 +224,12 @@ public:
       out << SP << "alpaka::enqueue(queue, task_" << cleanOp << ");\n";
       return out.str();
    }
+
+   bool IsElementwise() const override { return !fIsOutputConstant; }
+   std::string GetElementwiseExpr(const std::vector<std::string> &inputs) const override
+   {
+      return Trait::Expr(inputs[0], inputs[1]);
+   }
 };
 
 template <typename T>

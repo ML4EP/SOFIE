@@ -1,5 +1,9 @@
 #include "TestAlpakaCommon.h"
 
+#include <cmath>
+#include <fstream>
+#include <sstream>
+
 #include "Logic_And_FromONNX_GPU_ALPAKA.hxx"
 #include "Logic_Or_FromONNX_GPU_ALPAKA.hxx"
 #include "Logic_Xor_FromONNX_GPU_ALPAKA.hxx"
@@ -22,6 +26,7 @@
 #include "input_models/references/Logic_BitwiseNot.ref.hxx"
 #include "input_models/references/Logic_BitwiseNot_input.ref.hxx"
 #include "Logic_AndNot_FromONNX_GPU_ALPAKA.hxx"
+#include "EltwiseChain_FromONNX_GPU_ALPAKA.hxx"
 #include "input_models/references/Logic_AndNot.ref.hxx"
 #include "AddBroadcast1_FromONNX_GPU_ALPAKA.hxx"
 #include "input_models/references/AddBroadcast1.ref.hxx"
@@ -40,6 +45,19 @@
 #include "IsNaN_FromONNX_GPU_ALPAKA.hxx"
 #include "Clip_FromONNX_GPU_ALPAKA.hxx"
 #include "Not_FromONNX_GPU_ALPAKA.hxx"
+
+// Returns how often `text` occurs in the generated header `file`.
+static std::size_t CountInHeader(const std::string &file, const std::string &text)
+{
+   std::ifstream in(file);
+   std::stringstream content;
+   content << in.rdbuf();
+   const std::string s = content.str();
+   std::size_t count = 0;
+   for (auto pos = s.find(text); pos != std::string::npos; pos = s.find(text, pos + text.size()))
+      ++count;
+   return count;
+}
 
 TEST_F(SofieAlpakaTest, AddBroadcast1)
 {
@@ -491,8 +509,7 @@ TEST_F(SofieAlpakaTest, Logic_And)
 }
 
 // ── Logic_AndNot: 4×4 bool, And then Not ──────────────────────────────────
-// The element-wise fusion must not start a chain at the binary And: a fused kernel reads one
-// input, so it would compute Not(And(a, a)).
+// The fused kernel must read both of And's inputs; reading only the first computed Not(And(a, a)).
 TEST_F(SofieAlpakaTest, Logic_AndNot)
 {
    constexpr std::size_t N = 16;
@@ -512,6 +529,49 @@ TEST_F(SofieAlpakaTest, Logic_AndNot)
    uint8_t* ref = Logic_AndNot_ExpectedOutput::outputs;
    for (std::size_t i = 0; i < N; ++i)
       EXPECT_EQ(res[i], ref[i]) << "  index=" << i;
+   // And and Not run as one fused kernel reading both inputs.
+   EXPECT_EQ(CountInHeader("Logic_AndNot_FromONNX_GPU_ALPAKA.hxx", "createTaskKernel"), 1u);
+}
+
+// ── EltwiseChain: fused chains whose steps read several inputs ──────────────
+// See ElementwiseFusionModelGenerator.py: Add runs alone (its output is read twice), then
+// Sigmoid→Mul→Div→Sub and Mul→Relu each run as one kernel reading tensors from outside the
+// chain, with a scalar and a [4, 1] constant broadcast.
+TEST_F(SofieAlpakaTest, EltwiseChainFusesMultiInputSteps)
+{
+   constexpr std::size_t rows = 4, cols = 8, N = rows * cols;
+   std::vector<float> x(N), y(N), z(N);
+   for (std::size_t i = 0; i < N; ++i) {
+      x[i] = static_cast<float>(static_cast<int>(i * 7 % 23) - 11) * 0.37f;
+      const float b = 0.25f * static_cast<float>(i % cols) - 1.0f;
+      const float w = static_cast<float>(i / cols) - 1.5f;
+      const float a = x[i] + b;
+      const float s = 1.0f / (1.0f + std::exp(-a));
+      y[i] = x[i] - a * s / 2.0f;
+      z[i] = std::max(w * x[i], 0.0f);
+   }
+   auto d_x = makeDeviceBuf<float>(host, device, queue, x.data(), N);
+
+   auto y_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{N}));
+   auto z_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{N}));
+   {
+      SOFIE_EltwiseChain::Session<alpaka::TagGpuCudaRt> session;
+      auto result = session.infer(d_x);
+      alpaka::wait(queue);
+      alpaka::memcpy(queue, y_h, std::get<0>(result));
+      alpaka::memcpy(queue, z_h, std::get<1>(result));
+      alpaka::wait(queue);
+   }
+   const float *yRes = alpaka::getPtrNative(y_h);
+   const float *zRes = alpaka::getPtrNative(z_h);
+   for (std::size_t i = 0; i < N; ++i) {
+      EXPECT_NEAR(yRes[i], y[i], DEFAULT_TOLERANCE) << "  y index=" << i;
+      EXPECT_NEAR(zRes[i], z[i], DEFAULT_TOLERANCE) << "  z index=" << i;
+   }
+
+   const std::string header = "EltwiseChain_FromONNX_GPU_ALPAKA.hxx";
+   EXPECT_EQ(CountInHeader(header, "FUSED_ELTWISE_KERNEL"), 2u);
+   EXPECT_EQ(CountInHeader(header, "createTaskKernel"), 3u);
 }
 
 // ── Logic_Or: 4×4 bool, Or ─────────────────────────────────────────────────

@@ -73,9 +73,10 @@ private:
 
    // GPU ALPAKA elementwise kernel fusion state (transient, computed in GenerateGPU_ALPAKA)
    struct EltwiseFusionGroup {
-      std::vector<size_t> opIndices; ///< consecutive op indices forming this group
-      std::string inputTensor;       ///< input tensor name of the first op
-      std::string outputTensor;      ///< output tensor name of the last op
+      std::vector<size_t> opIndices;        ///< the chain's op indices, adjacent in emission order
+      std::vector<std::string> inputTensors; ///< distinct tensors read from outside the chain, in first-use order
+      std::string outputTensor;             ///< output tensor name of the last op
+      std::vector<size_t> outputShape;      ///< the output's shape; outside inputs broadcast to it
       size_t numElements = 0;
       bool isFused() const { return opIndices.size() > 1; }
       std::string suffix() const {
