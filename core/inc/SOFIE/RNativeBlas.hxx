@@ -75,9 +75,45 @@ inline int BlasDimension(std::size_t value)
 
 #if defined(ALPAKA_ACC_GPU_HIP_ENABLED)
 #include <hipblas/hipblas.h>
+#include <hip/hip_runtime.h>
+#include <cstdlib>
+#include <cstring>
 namespace SOFIE {
+// Plain HIP GEMM, used where the vendor library ships no kernels for the device (e.g. gfx906 with ROCm >= 6.4,
+// whose rocBLAS has no gfx906 Tensile library). Row-major, float accumulation, one 16x16 tile per block.
+template<class Value>
+__global__ void NativeGemmFallbackKernel(bool transposeLeft, bool transposeRight, std::size_t rows, std::size_t columns,
+   std::size_t inner, float alpha, const Value *left, const Value *right, Value *output,
+   std::size_t strideLeft, std::size_t strideRight)
+{
+   const std::size_t row = blockIdx.y * 16 + threadIdx.y;
+   const std::size_t column = blockIdx.x * 16 + threadIdx.x;
+   if (row >= rows || column >= columns) return;
+   const Value *a = left + blockIdx.z * strideLeft;
+   const Value *b = right + blockIdx.z * strideRight;
+   float sum = 0;
+   for (std::size_t index = 0; index < inner; ++index)
+      sum += float(a[transposeLeft ? index * rows + row : row * inner + index]) *
+             float(b[transposeRight ? column * inner + index : index * columns + column]);
+   output[blockIdx.z * rows * columns + row * columns + column] = Value(alpha * sum);
+}
 template<> class NativeBlas<alpaka::QueueHipRtNonBlocking> {
    hipblasHandle_t fHandle{};
+   hipStream_t fStream{};
+   bool fFallback = false;
+   template<class Value>
+   void FallbackGemm(bool transposeLeft, bool transposeRight, std::size_t rows, std::size_t columns,
+                     std::size_t inner, float alpha, const Value *left, const Value *right, Value *output,
+                     std::size_t strideLeft, std::size_t strideRight, std::size_t batches)
+   {
+      if (!rows || !columns || !batches) return;
+      const dim3 block(16, 16, 1);
+      const dim3 grid((columns + 15) / 16, (rows + 15) / 16, batches);
+      NativeGemmFallbackKernel<Value><<<grid, block, 0, fStream>>>(transposeLeft, transposeRight, rows, columns, inner,
+         alpha, left, right, output, strideLeft, strideRight);
+      if (auto status = hipGetLastError(); status != hipSuccess)
+         throw std::runtime_error(std::string("SOFIE GEMM fallback launch failed: ") + hipGetErrorString(status));
+   }
    static void Check(hipblasStatus_t status)
    {
       if (status != HIPBLAS_STATUS_SUCCESS)
@@ -86,9 +122,17 @@ template<> class NativeBlas<alpaka::QueueHipRtNonBlocking> {
 public:
    explicit NativeBlas(alpaka::QueueHipRtNonBlocking &queue)
    {
+      fStream = alpaka::getNativeHandle(queue);
+      int device = 0;
+      hipDeviceProp_t properties;
+      if (hipGetDevice(&device) == hipSuccess && hipGetDeviceProperties(&properties, device) == hipSuccess)
+         fFallback = std::strncmp(properties.gcnArchName, "gfx906", 6) == 0;
+      if (const char *force = std::getenv("SOFIE_GEMM_FALLBACK"))
+         fFallback = std::strcmp(force, "0") != 0;
+      if (fFallback) return;
       Check(hipblasCreate(&fHandle));
       try {
-         Check(hipblasSetStream(fHandle, alpaka::getNativeHandle(queue)));
+         Check(hipblasSetStream(fHandle, fStream));
          Check(hipblasSetPointerMode(fHandle, HIPBLAS_POINTER_MODE_HOST));
       } catch (...) {
          hipblasDestroy(fHandle);
@@ -97,12 +141,16 @@ public:
    }
    NativeBlas(const NativeBlas &) = delete;
    NativeBlas &operator=(const NativeBlas &) = delete;
-   ~NativeBlas() { hipblasDestroy(fHandle); }
+   ~NativeBlas() { if (fHandle) hipblasDestroy(fHandle); }
    template<class Value>
    void Gemm(bool transposeLeft, bool transposeRight, std::size_t rows, std::size_t columns,
              std::size_t inner, float alpha, const Value *left, const Value *right, Value *output)
    {
       static_assert(std::is_same_v<Value, Float16> || std::is_same_v<Value, float>);
+      if (fFallback) {
+         FallbackGemm(transposeLeft, transposeRight, rows, columns, inner, alpha, left, right, output, 0, 0, 1);
+         return;
+      }
       const int rowCount = BlasDimension(rows);
       const int columnCount = BlasDimension(columns);
       const int innerCount = BlasDimension(inner);
@@ -127,6 +175,11 @@ public:
                     std::size_t strideLeft, std::size_t strideRight, std::size_t batches)
    {
       static_assert(std::is_same_v<Value, Float16> || std::is_same_v<Value, float>);
+      if (fFallback) {
+         FallbackGemm(transposeLeft, transposeRight, rows, columns, inner, alpha, left, right, output,
+                      strideLeft, strideRight, batches);
+         return;
+      }
       const int rowCount = BlasDimension(rows), columnCount = BlasDimension(columns);
       const int innerCount = BlasDimension(inner), batchCount = BlasDimension(batches);
       const auto leftStride = BlasStride(strideLeft), rightStride = BlasStride(strideRight);
