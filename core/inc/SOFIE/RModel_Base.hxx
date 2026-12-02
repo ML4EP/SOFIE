@@ -11,7 +11,7 @@
 #include <iomanip>
 #include <fstream>
 #include <sstream>
-#include "SOFIE/SOFIE_common.hxx"
+#include "SOFIE/utils/SOFIE_common.hxx"
 
 
 namespace SOFIE {
@@ -26,6 +26,10 @@ enum class Options {
    kLowRankFactorize = 0x40,
    kKernelOnly = 0x80,
    kSafetensorsWeightFile = 0x100,
+   kStridedInput = 0x200,
+   kExternalStream = 0x400,
+   kCustomMemory = 0x800,
+   kDebug = 0x1000,
 };
 
 // Optimization levels inspired by ONNXRuntime.
@@ -65,12 +69,17 @@ protected:
    std::unordered_set<std::string> fCustomOpHeaders;
 
    std::set<std::string> fNeededHelperFunctions;
+   std::string fHeaderIncludesTail; ///<! include lines emitted after the standard library ones
 
    std::string fName = "UnnamedModel";
    std::string fGC; // generated code
    bool fUseWeightFile = true;
    bool fUseSession = true;
    bool fKernelOnly = false;
+   bool fStridedInput = false;
+   bool fExternalStream = false;
+   bool fCustomMemory = false;
+   bool fDebug = false;
    bool fIsGNN = false;
    bool fIsGNNComponent = false;
 
@@ -114,10 +123,7 @@ protected:
    }
 
 public:
-   /**
-       Default constructor. Needed to allow serialization of ROOT objects. See
-       https://root.cern/manual/io_custom_classes/#restrictions-on-types-root-io-can-handle
-   */
+
    RModel_Base() = default;
 
    RModel_Base(std::string name, std::string parsedtime);
@@ -155,6 +161,9 @@ public:
 
    void GenerateHeaderInfo(std::string &hgname);
    void EmitHelperFunctionsCode();
+   /// complete the generated code once all the model code has been written: emit the helper functions and the
+   /// includes they need, then format the code
+   void FinalizeGeneratedCode();
    void GenerateHeaderInfo_GPU_ALPAKA(std::string& hgname);
    void PrintGenerated(std::ostream &os = std::cout) { os << fGC; }
 
@@ -163,6 +172,7 @@ public:
    void SetFilename(std::string filename) { fName = filename; }
    std::string GetFilename() { return fName; }
    const std::string & GetName() const { return fName;}
+   bool IsDebug() const { return fDebug; }
 };
 
 enum class GraphType { INVALID = 0, GNN = 1, GraphIndependent = 2 };
@@ -174,10 +184,6 @@ enum class FunctionRelation { INVALID = 0, NODES_EDGES = 1, NODES_GLOBALS = 2, E
 
 class RModel_GNNBase : public RModel_Base {
 public:
-   /**
-       Default constructor. Needed to allow serialization of ROOT objects. See
-       https://root.cern/manual/io_custom_classes/#restrictions-on-types-root-io-can-handle
-   */
    RModel_GNNBase() = default;
    virtual void Generate() = 0;
    virtual ~RModel_GNNBase() = default;

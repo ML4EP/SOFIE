@@ -1,5 +1,5 @@
 #include "SOFIE/RModelParser_ONNX.hxx"
-#include "SOFIE/ROperator.hxx"
+#include "SOFIE/operators/ROperator.hxx"
 #include "onnx.hxx"
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
-#include "SOFIE/SOFIE_common.hxx"
+#include "SOFIE/utils/SOFIE_common.hxx"
 
 
 namespace SOFIE {
@@ -1395,6 +1395,13 @@ bool RModelParser_ONNX::CheckModel(std::string filename, bool verbose) {
    }
    std::cout << "All operators in the loaded model are supported!\n";
    return true;
+}
+
+bool RModelParser_ONNX::CheckModelGPU(std::string filename, bool verbose) {
+   if (!CheckModel(filename, verbose))
+      return false;
+   RModel model = Parse(filename, verbose);
+   return model.CheckGPUOperators();
 }
 
 void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto & graph, std::string  graphName)

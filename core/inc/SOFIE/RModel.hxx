@@ -3,8 +3,8 @@
 
 #include "SOFIE/RModel_Base.hxx"
 #include "SOFIE/RModelFusion_ALPAKA.hxx"
-#include "SOFIE/SOFIE_common.hxx"
-#include "SOFIE/ROperator.hxx"
+#include "SOFIE/utils/SOFIE_common.hxx"
+#include "SOFIE/operators/ROperator.hxx"
 
 
 namespace SOFIE {
@@ -42,6 +42,14 @@ private:
    std::unordered_map<std::string, InitializedTensor> fInitializedTensors;
    std::unordered_map<std::string, TensorInfo> fIntermediateTensorInfos;
    std::unordered_map<std::string, DynamicTensorInfo> fDynamicTensorInfos;
+   struct DeviceRegion {
+      std::string name;
+      ETensorType type;
+      std::string lengthExpr;
+   };
+   std::vector<DeviceRegion> fAllocatedBuffers;
+   std::vector<DeviceRegion> fDeviceRegions; // tensors with their own region of the custom memory block
+   std::set<std::string> fArenaDynamicOutputs; // dynamic outputs of the custom memory block, viewed with their per-call extent
    std::vector<std::string> fUnifiedPoolTensorNames; // intermediate tensors (static + dynamic) placed in the unified runtime pool
    std::unordered_map<std::string, std::pair<std::vector<Dim>, bool>> fShapeTensors; // constant tensors describing a shape
    std::unordered_map<std::string, std::string> fAliasTensors; // alias tensors (name -> original tensor name)
@@ -61,13 +69,12 @@ private:
    std::vector<std::shared_ptr<RModel>> fSubGraphs;    ///<!  sub-graph models (transient)
    RModel * fParentGraph = nullptr;
 
-   const std::string SP = "   ";
 
    // memory pool information for intermediate tensors
    MemoryPoolInfo fIntermediateMemoryInfo;    ///<!  intermediate memory info (transient)
    std::unordered_map<std::string_view, size_t> fIntermediateTensorFrequencyLookup;    ///<!  lookup table for intermediate tensor frequency (transient)
 
-   std::string fExtraCodeForDimShapes; // extra code needed for initialization of dynamic parameters (e.g. number of non zero elements in NonZero operator)
+   std::string fExtraCodeForDimShapes; // extra code needed for initialization of dynamic parameters
    Fusion::Plan fFusion; ///<!
 
 public:
@@ -78,10 +85,6 @@ public:
    RModel &operator=(const RModel &other) = delete;
    ~RModel() = default;
 
-   /**
-       Default constructor. Needed to allow serialization of ROOT objects. See
-       https://root.cern/manual/io_custom_classes/#restrictions-on-types-root-io-can-handle
-   */
    RModel() = default;
    RModel(std::string name, std::string parsedtime) : RModel_Base(name, parsedtime) {}
 
@@ -153,7 +156,6 @@ public:
    void InitializeSubGraph(std::shared_ptr<RModel>  graph);
 
    // set a flag to indicate tensor does not need to be written in a weight file
-   // (e.g. shape tensors used as input to define a shape (in Reshape))
    void SetNotWritableInitializedTensor(const std::string & tensor_name);
 
    // Check if a tensor is initialized
@@ -169,6 +171,10 @@ public:
    bool IsReadyInputTensor(const std::string &name) const;
    /// check if a tensor is a shape tensor
    bool IsShapeTensor(const std::string & name) const;
+   /// check if a tensor is a graph input whose strides are provided to the Session
+   bool IsStridedInputTensor(const std::string &name) const;
+   /// name of the Session member holding the user-provided strides of an input tensor (empty = contiguous)
+   static std::string GetInputStrideMember(const std::string &inputName) { return InputStrideMemberName(inputName); }
 
    // Add intermediate tensor
    void AddIntermediateTensor(std::string tensor_name, ETensorType type, std::vector<Dim> dim_shape);
@@ -202,6 +208,9 @@ public:
    {
       Generate(static_cast<std::underlying_type_t<Options>>(options), batchSize, verbose);
    }
+   bool CheckGPUOperators() const;
+   void CheckNoDeviceAllocation_GPU_ALPAKA() const;
+   std::string GetDeviceRegionsReport_GPU_ALPAKA() const;
    void GenerateGPU_ALPAKA(std::underlying_type_t<Options> options, int batchSize = -1, bool verbose = false);
    void GenerateGPU_ALPAKA(Options options = Options::kDefault, int batchSize = -1, bool verbose = false)
    {
@@ -220,6 +229,14 @@ public:
    /// signatures, the _infer_impl call sites and the Session constructor
    void ForEachInferArg_GPU_ALPAKA(const std::function<void(const std::string &)> &onParam,
                                    const std::function<void(const std::string &)> &onInput) const;
+
+   struct MissingGPUOperator {
+      std::string graph;
+      size_t index;
+      std::string type;
+   };
+   void CollectOperatorsWithoutAlpaka(std::vector<MissingGPUOperator> &missing) const;
+   void CheckAlpakaOperators() const;
 
    // generate the _infer_impl signature using ViewPlainPtr types instead of Buf types
    std::string GenerateImplSignature_GPU_ALPAKA(bool isdecl = true);
@@ -264,6 +281,7 @@ protected:
    void GenerateOperatorDeclarations();
    // generate code for inference
    void GenerateOutput();
+   std::string GenerateInputStrideInitCode() const;
 
    void GenerateOutput_GPU_ALPAKA();
 
@@ -274,6 +292,7 @@ protected:
    void GenerateSessionCode();
    void GenerateSessionCode_GPU_ALPAKA();
    void GenerateGPU_ALPAKA_Buffers();
+   std::string DeclareDeviceTensor_GPU_ALPAKA(const std::string &name, ETensorType type, const std::string &lengthExpr);
    void GeneratePersistentTensorInfo_GPU_ALPAKA();
 
    void CheckAndFuseOperators();

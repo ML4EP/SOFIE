@@ -1775,6 +1775,23 @@ def make_Gelu():
     return _model(graph, opset=20, ir_version=13)
 
 
+def make_GeluTanh():
+    nodes = [
+        helper.make_node('Gelu', ['x'], ['y'], approximate='tanh'),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'GeluTanh',
+        inputs=[
+            _vi('x', FLOAT, [6]),
+        ],
+        outputs=[
+            _vi('y', FLOAT, [6]),
+        ],
+    )
+    return _model(graph, opset=20, ir_version=13)
+
+
 def make_Gemm_ConstantFolding():
     nodes = [
         helper.make_node('Gemm', ['A', 'B', 'C'], ['Y'], alpha=1.0, beta=1.0, transA=0, transB=0),
@@ -5790,6 +5807,77 @@ def make_AliasDynShapeAcrossNewTensor():
     return _model(graph, opset=13, ir_version=10, producer_name="onnx-example")
 
 
+def make_IfSimple():
+    # branches read the outer-scope input X; no strided or dynamic shapes involved
+    then_graph = helper.make_graph(
+        [helper.make_node('Mul', ['X', 'X'], ['then_out'])],
+        'then_branch',
+        inputs=[],
+        outputs=[_vi('then_out', FLOAT, [2, 3])],
+    )
+    else_graph = helper.make_graph(
+        [helper.make_node('Neg', ['X'], ['else_out'])],
+        'else_branch',
+        inputs=[],
+        outputs=[_vi('else_out', FLOAT, [2, 3])],
+    )
+    nodes = [
+        helper.make_node('If', ['cond'], ['output'], then_branch=then_graph, else_branch=else_graph),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'IfSimple',
+        inputs=[
+            _vi('cond', BOOL, [1]),
+            _vi('X', FLOAT, [2, 3]),
+        ],
+        outputs=[
+            _vi('output', FLOAT, [2, 3]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
+
+
+def make_IfTwoOutputs():
+    # two outputs per branch, with a branch-local initializer and a node on the If output downstream
+    then_graph = helper.make_graph(
+        [
+            helper.make_node('Add', ['X', 'then_bias'], ['then_a']),
+            helper.make_node('Relu', ['then_a'], ['then_b']),
+        ],
+        'then_branch',
+        inputs=[],
+        outputs=[_vi('then_a', FLOAT, [4]), _vi('then_b', FLOAT, [4])],
+        initializer=[_tensor('then_bias', FLOAT, [4], [1.0, -1.0, 2.0, -2.0])],
+    )
+    else_graph = helper.make_graph(
+        [
+            helper.make_node('Sub', ['X', 'else_bias'], ['else_a']),
+            helper.make_node('Abs', ['else_a'], ['else_b']),
+        ],
+        'else_branch',
+        inputs=[],
+        outputs=[_vi('else_a', FLOAT, [4]), _vi('else_b', FLOAT, [4])],
+        initializer=[_tensor('else_bias', FLOAT, [4], [0.5, 0.5, 0.5, 0.5])],
+    )
+    nodes = [
+        helper.make_node('If', ['cond'], ['out_a', 'out_b'], then_branch=then_graph, else_branch=else_graph),
+        helper.make_node('Add', ['out_a', 'out_b'], ['output']),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'IfTwoOutputs',
+        inputs=[
+            _vi('cond', BOOL, [1]),
+            _vi('X', FLOAT, [4]),
+        ],
+        outputs=[
+            _vi('output', FLOAT, [4]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
+
+
 MODELS = {
     "Abs": make_Abs,
     "Acosh": make_Acosh,
@@ -5876,6 +5964,7 @@ MODELS = {
     "GatherNegativeIndices": make_GatherNegativeIndices,
     "GatherRuntimeNegativeIndices": make_GatherRuntimeNegativeIndices,
     "Gelu": make_Gelu,
+    "GeluTanh": make_GeluTanh,
     "GemmDynBias": make_GemmDynBias,
     "Gemm_ConstantFolding": make_Gemm_ConstantFolding,
     "Gemm_ConstantFolding_Shared": make_Gemm_ConstantFolding_Shared,
@@ -5997,6 +6086,8 @@ MODELS = {
     "TopK": make_TopK,
     "TopKLargestUnsorted": make_TopKLargestUnsorted,
     "TopKWithDynShapeK": make_TopKWithDynShapeK,
+    "IfSimple": make_IfSimple,
+    "IfTwoOutputs": make_IfTwoOutputs,
     "Where": make_Where,
     "WhereMultidirectionalBroadcast": make_WhereMultidirectionalBroadcast,
     "WhereBroadcastHighRankCond": make_WhereBroadcastHighRankCond,
@@ -6701,6 +6792,7 @@ TEST_INPUTS = {
     "GatherNegativeIndices": [f32(np.arange(0.0, 10.0), (10,))],
     "GatherRuntimeNegativeIndices": [f32(np.arange(0.0, 10.0), (5, 2)), i64([-1, 2, -5])],
     "Gelu": [f32([1.0, -2.0, 3.0, 0.5, -1.0, 2.0], (6,))],
+    "GeluTanh": [f32([1.0, -2.0, 3.0, 0.5, -1.0, 2.0], (6,))],
 
     "GemmDynBias": [rand_f32(36, (2, 3)), rand_f32(37, (2, 4))],
 

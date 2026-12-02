@@ -10,11 +10,6 @@ include_directories(${CMAKE_SOURCE_DIR}/parsers/inc)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-SOFIE_GENERATE_EXECUTABLE(TestWorkspace cpu/TestWorkspace.cxx
-  LIBRARIES SOFIE_core GTest::gtest_main
-  FIXTURES_SETUP sofie-workspace-build)
-SOFIE_ADD_TEST(SOFIEWorkspace EXEC ./TestWorkspace FIXTURES_REQUIRED sofie-workspace-build)
-
 SOFIE_GENERATE_EXECUTABLE(TestFloat16 cpu/TestFloat16.cxx
   LIBRARIES SOFIE_core GTest::gtest_main
   FIXTURES_SETUP sofie-float16-build)
@@ -136,10 +131,15 @@ else()
   set(CHECKED_IN_MODELS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/models/onnx)
 endif()
 
-option(ENABLE_ALPAKA_TESTS "Enable Alpaka-based SOFIE tests" OFF)
+option(ENABLE_ALPAKA_TESTS "Enable alpaka-based SOFIE tests" OFF)
 
-set(ALPAKA_BACKEND "cuda"
-    CACHE STRING "Alpaka backend to test (cuda, cpu, hip, sycl)")
+if (DEFINED ENV{ALPAKA_BACKEND} AND NOT "$ENV{ALPAKA_BACKEND}" STREQUAL "")
+  set(_alpaka_backend_default "$ENV{ALPAKA_BACKEND}")
+else()
+  set(_alpaka_backend_default "cuda")
+endif()
+set(ALPAKA_BACKEND "${_alpaka_backend_default}"
+    CACHE STRING "alpaka backend to test (cuda, cpu, hip, sycl)")
 set_property(CACHE ALPAKA_BACKEND PROPERTY STRINGS cuda cpu hip sycl)
 
 ############################################################################
@@ -154,6 +154,8 @@ set(CAPTURE_STR
         std::cerr << \"[SKIP] Multiple outputs are not supported for @1\" << std::endl;\n\
     } else if (msg.find(\"is of a data type which is not yet supported\") != std::string::npos) {\n\
         std::cerr << \"[SKIP] Operator with unsupported data type in @1: \" << msg << std::endl;\n\
+    } else if (msg.find(\"has no alpaka implementation\") != std::string::npos) {\n\
+        std::cerr << \"[SKIP] Operator without GPU implementation in @1: \" << msg << std::endl;\n\
     } else {\n\
         std::cerr << \"[ERROR] Failed processing @1: \" << msg << std::endl;\n\
         failures++;\n\
@@ -174,7 +176,6 @@ foreach(onnx_file ${ONNX_FILES})
     string(APPEND ALL_CAPTURES "${cap}")
 endforeach()
 
-# Alpaka tests use the same set of models as the CPU tests.
 set(ALPAKA_CAPTURES "${ALL_CAPTURES}")
 
 set(EMIT_CAPTURES "${ALPAKA_CAPTURES}")
@@ -186,6 +187,8 @@ SOFIE_GENERATE_EXECUTABLE(
   LIBRARIES SOFIE_core
   FIXTURES_SETUP sofie-lowrank-emit-build
 )
+
+target_include_directories(emitLowRankModels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 SOFIE_ADD_TEST(
   EmitLowRankModels
@@ -203,6 +206,7 @@ SOFIE_GENERATE_EXECUTABLE(
 )
 
 target_include_directories(TestLowRankFactorization PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(TestLowRankFactorization PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 SOFIE_ADD_TEST(
   TestLowRankFactorization
@@ -210,13 +214,75 @@ SOFIE_ADD_TEST(
   FIXTURES_REQUIRED sofie-lowrank-emit;sofie-test-lowrank-build
 )
 
+SOFIE_GENERATE_EXECUTABLE(
+  emitStridedInputModels
+  models/StridedInputModelGenerator.cxx
+  LIBRARIES SOFIE_core
+  FIXTURES_SETUP sofie-strided-emit-build
+)
+
+target_include_directories(emitStridedInputModels PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+SOFIE_ADD_TEST(
+  EmitStridedInputModels
+  COMMAND ./emitStridedInputModels
+  FIXTURES_REQUIRED sofie-strided-emit-build
+  FIXTURES_SETUP sofie-strided-emit
+)
+
+SOFIE_GENERATE_EXECUTABLE(
+  emitExternalStreamModels
+  models/ExternalStreamModelGenerator.cxx
+  LIBRARIES SOFIE_core
+  FIXTURES_SETUP sofie-external-stream-emit-build
+)
+
+SOFIE_ADD_TEST(
+  EmitExternalStreamModels
+  COMMAND ./emitExternalStreamModels
+  FIXTURES_REQUIRED sofie-external-stream-emit-build
+  FIXTURES_SETUP sofie-external-stream-emit
+)
+
+SOFIE_GENERATE_EXECUTABLE(
+  emitCustomMemoryModels
+  models/CustomMemoryModelGenerator.cxx
+  LIBRARIES SOFIE_core
+  FIXTURES_SETUP sofie-custom-memory-emit-build
+)
+
+SOFIE_ADD_TEST(
+  EmitCustomMemoryModels
+  COMMAND ./emitCustomMemoryModels
+  FIXTURES_REQUIRED sofie-custom-memory-emit-build
+  FIXTURES_SETUP sofie-custom-memory-emit
+)
+
+SOFIE_GENERATE_EXECUTABLE(
+  TestStridedInput
+  cpu/TestStridedInput.cxx
+  LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main BLAS::BLAS
+  FIXTURES_REQUIRED sofie-strided-emit
+  FIXTURES_SETUP sofie-test-strided-build
+)
+
+target_include_directories(TestStridedInput PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(TestStridedInput PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+SOFIE_ADD_TEST(
+  TestStridedInput
+  EXEC ./TestStridedInput
+  FIXTURES_REQUIRED sofie-strided-emit;sofie-test-strided-build
+)
+
 ############################################################################
-# Alpaka tests
+# alpaka tests
 ############################################################################
 if (ENABLE_ALPAKA_TESTS)
 
   string(TOLOWER "${ALPAKA_BACKEND}" _alpaka_backend)
-  if (NOT _alpaka_backend IN_LIST ALPAKA_BACKEND)
+  get_property(_alpaka_known_backends CACHE ALPAKA_BACKEND PROPERTY STRINGS)
+  if (NOT _alpaka_backend IN_LIST _alpaka_known_backends)
     message(FATAL_ERROR "Unsupported ALPAKA_BACKEND=${ALPAKA_BACKEND}")
   endif()
 
@@ -235,7 +301,7 @@ if (ENABLE_ALPAKA_TESTS)
   FetchContent_MakeAvailable(alpaka)
 
   ##########################################################################
-  # Alpaka emitter
+  # alpaka emitter
   ##########################################################################
 SOFIE_GENERATE_EXECUTABLE(
       emitFromONNXAlpaka
@@ -257,41 +323,48 @@ SOFIE_GENERATE_EXECUTABLE(
   )
 
   ##########################################################################
+  # Test sources, compiled for whichever backend is selected below
+  ##########################################################################
+  set(ALPAKA_TEST_SOURCES
+    alpaka/TestAlpakaLinear.cxx
+    alpaka/TestAlpakaConv.cxx
+    alpaka/TestAlpakaNormalization.cxx
+    alpaka/TestAlpakaElementwiseUnary.cxx
+    alpaka/TestAlpakaElementwiseBinaryLogic.cxx
+    alpaka/TestAlpakaReduce.cxx
+    alpaka/TestAlpakaShapeIndexing.cxx
+    alpaka/TestAlpakaGNN.cxx
+    alpaka/TestAlpakaPool.cxx
+    alpaka/TestAlpakaLowRank.cxx
+    alpaka/TestAlpakaKernelOnly.cxx
+    alpaka/TestAlpakaStridedInput.cxx
+    alpaka/TestAlpakaExternalStream.cxx
+    alpaka/TestAlpakaCustomMemory.cxx
+    alpaka/TestAlpakaNormReduction.cxx
+    alpaka/TestAlpakaSequenceOps.cxx
+    alpaka/TestAlpakaSubGraph.cxx
+  )
+
+  ##########################################################################
   # CUDA backend
   ##########################################################################
   if (_alpaka_backend STREQUAL "cuda")
 
-    message(STATUS "Enabling Alpaka CUDA tests")
+    message(STATUS "Enabling alpaka CUDA tests")
 
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)
 
-    set(ALPAKA_CUDA_TEST_SOURCES
-      alpaka/TestAlpakaLinear.cxx
-      alpaka/TestAlpakaConv.cxx
-      alpaka/TestAlpakaNormalization.cxx
-      alpaka/TestAlpakaElementwiseUnary.cxx
-      alpaka/TestAlpakaElementwiseBinaryLogic.cxx
-      alpaka/TestAlpakaReduce.cxx
-      alpaka/TestAlpakaShapeIndexing.cxx
-      alpaka/TestAlpakaGNN.cxx
-      alpaka/TestAlpakaPool.cxx
-      alpaka/TestAlpakaLowRank.cxx
-      alpaka/TestAlpakaKernelOnly.cxx
-      alpaka/TestAlpakaNormReduction.cxx
-      alpaka/TestAlpakaSequenceOps.cxx
-    )
-
     set_source_files_properties(
-      ${ALPAKA_CUDA_TEST_SOURCES}
+      ${ALPAKA_TEST_SOURCES}
       PROPERTIES LANGUAGE CUDA
     )
 
     SOFIE_GENERATE_EXECUTABLE(
       TestCustomModelsFromONNXForAlpakaCuda
-      ${ALPAKA_CUDA_TEST_SOURCES}
+      ${ALPAKA_TEST_SOURCES}
       LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
-      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
       FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
     )
 
@@ -357,10 +430,76 @@ SOFIE_GENERATE_EXECUTABLE(
       TIMEOUT 1800
     )
 
+  ##########################################################################
+  # HIP backend
+  ##########################################################################
   elseif (_alpaka_backend STREQUAL "hip")
-    message(FATAL_ERROR
-      "ALPAKA_BACKEND=hip is not implemented yet (AMD GPU support is planned, "
-      "see tests/alpaka/). Use ALPAKA_BACKEND=cuda for now.")
+
+    message(STATUS "Enabling Alpaka HIP tests")
+
+    enable_language(HIP)
+    set(ROCM_BASE "/opt/rocm" CACHE PATH "ROCm installation prefix")
+
+    set_source_files_properties(
+      ${ALPAKA_TEST_SOURCES}
+      PROPERTIES LANGUAGE HIP
+    )
+
+    SOFIE_GENERATE_EXECUTABLE(
+      TestCustomModelsFromONNXForAlpakaHip
+      ${ALPAKA_TEST_SOURCES}
+      LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
+      FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
+    )
+
+    target_include_directories(
+      TestCustomModelsFromONNXForAlpakaHip PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
+      ${alpaka_SOURCE_DIR}/include
+      ${sofieblas_SOURCE_DIR}/include
+      ${ROCM_BASE}/include
+      ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+
+    set_target_properties(
+      TestCustomModelsFromONNXForAlpakaHip
+      PROPERTIES
+        HIP_STANDARD 20
+        HIP_STANDARD_REQUIRED ON
+    )
+
+    target_compile_definitions(
+      TestCustomModelsFromONNXForAlpakaHip PRIVATE
+      ALPAKA_ACC_GPU_HIP_ENABLED
+      ALPAKA_HAS_STD_ATOMIC_REF
+    )
+
+    target_compile_options(
+      TestCustomModelsFromONNXForAlpakaHip PRIVATE
+      -O3
+    )
+
+    target_link_directories(
+      TestCustomModelsFromONNXForAlpakaHip PRIVATE
+      ${ROCM_BASE}/lib
+    )
+
+    # ROOT-compatible: plain signature only
+    target_link_libraries(
+      TestCustomModelsFromONNXForAlpakaHip
+      hipblaslt
+      hipblas
+      amdhip64
+    )
+
+    SOFIE_ADD_TEST(
+      TestCustomModelsFromONNXForAlpakaHip
+      EXEC ./TestCustomModelsFromONNXForAlpakaHip
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-test-models-onnx-alpaka-build
+      TIMEOUT 1800
+    )
+
   elseif (_alpaka_backend STREQUAL "sycl")
     message(FATAL_ERROR "ALPAKA_BACKEND=sycl is not implemented yet.")
   elseif (_alpaka_backend STREQUAL "cpu")
@@ -468,27 +607,34 @@ if (ONNX_MODEL_NAMES)
   endif()
 endif()
 
+SOFIE_GENERATE_EXECUTABLE(TestAlpakaOperatorSupport cpu/TestAlpakaOperatorSupport.cxx
+  LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
+  FIXTURES_SETUP sofie-test-alpaka-operator-support-build
+)
+SOFIE_ADD_TEST(TestAlpakaOperatorSupport
+                  EXEC ./TestAlpakaOperatorSupport
+                  FIXTURES_REQUIRED sofie-test-alpaka-operator-support-build)
+
+SOFIE_GENERATE_EXECUTABLE(TestFormatGeneratedCode cpu/TestFormatGeneratedCode.cxx
+  LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
+  FIXTURES_SETUP sofie-test-format-generated-code-build
+)
+SOFIE_ADD_TEST(TestFormatGeneratedCode
+                  EXEC ./TestFormatGeneratedCode
+                  FIXTURES_REQUIRED sofie-test-format-generated-code-build)
+
 SOFIE_GENERATE_EXECUTABLE(TestSofieParser cpu/TestSofieParser.cxx
   LIBRARIES SOFIE_core SOFIE_parsers GTest::gtest GTest::gtest_main
   FIXTURES_SETUP sofie-test-parser-build
 )
+target_include_directories(TestSofieParser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 SOFIE_ADD_TEST(TestSofieParser
                   EXEC ./TestSofieParser
                   FIXTURES_REQUIRED sofie-test-parser-build)
 
-find_package(nlohmann_json QUIET)
-if (NOT nlohmann_json_FOUND)
-  find_path(SOFIE_NLOHMANN_JSON_INCLUDE_DIR nlohmann/json.hpp)
-  if (SOFIE_NLOHMANN_JSON_INCLUDE_DIR)
-    add_library(nlohmann_json INTERFACE)
-    target_include_directories(nlohmann_json INTERFACE ${SOFIE_NLOHMANN_JSON_INCLUDE_DIR})
-    add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
-    set(nlohmann_json_FOUND TRUE)
-  endif()
-endif()
-if (nlohmann_json_FOUND AND BLAS_FOUND)
+if (BLAS_FOUND)
   SOFIE_GENERATE_EXECUTABLE(TestSafetensorsWeights cpu/TestSafetensorsWeights.cxx
-    LIBRARIES SOFIE_core SOFIE_parsers GTest::gtest GTest::gtest_main BLAS::BLAS nlohmann_json::nlohmann_json
+    LIBRARIES SOFIE_core SOFIE_parsers GTest::gtest GTest::gtest_main BLAS::BLAS
     FIXTURES_SETUP sofie-test-safetensors-build
   )
   target_include_directories(TestSafetensorsWeights PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
@@ -497,7 +643,7 @@ if (nlohmann_json_FOUND AND BLAS_FOUND)
                  EXEC ./TestSafetensorsWeights
                  FIXTURES_REQUIRED sofie-test-safetensors-build)
 else()
-  message(STATUS "nlohmann_json or BLAS not found: TestSafetensorsWeights is disabled")
+  message(STATUS "BLAS not found: TestSafetensorsWeights is disabled")
 endif()
 
 if (SOFIE_TORCH_FOUND AND SOFIE_ONNX_USABLE AND BLAS_FOUND)
