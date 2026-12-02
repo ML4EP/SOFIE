@@ -779,7 +779,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
    fGC += "void _infer_impl(";
    fGC += GenerateImplSignature_GPU_ALPAKA();
    fGC += "){\n";
-   fGC += SP + "if (GetWorkspaceSize() && !fWorkspaceBound) throw std::runtime_error(\"SOFIE workspace is not bound\");\n";
+   fGC += "if (GetWorkspaceSize() && !fWorkspaceBound) throw std::runtime_error(\"SOFIE workspace is not bound\");\n";
    // device buffers were sized in the ctor from its shape params; refuse larger ones
    // (same check and message as the CPU session)
    ForEachInferArg_GPU_ALPAKA(
