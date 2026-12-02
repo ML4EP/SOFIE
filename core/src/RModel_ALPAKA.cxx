@@ -1326,7 +1326,6 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       fGC += "double GetFragmentation() const { return fPoolTotalFreeMemory == 0 ? 0.0 : 1.0 - static_cast<double>(fPoolLargestFreeBlock) / static_cast<double>(fPoolTotalFreeMemory); }\n";
 
       fUnifiedPoolTensorNames = std::move(unifiedPoolTensors);
-      fGC += "std::size_t fUnifiedPoolSize = 0;\n";
       fGC += "bool fWorkspaceBound = false;\n";
       fGC += "std::vector<std::size_t> fWorkspaceOffsets = std::vector<std::size_t>(" + std::to_string(fUnifiedPoolTensorNames.size()) + ");\n";
       fGC += "std::vector<std::size_t> fWorkspaceLengths = std::vector<std::size_t>(" + std::to_string(fUnifiedPoolTensorNames.size()) + ");\n";
