@@ -78,7 +78,7 @@ public:
       op += "ALPAKA_FN_ACC void operator()(TAcc const & acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements) const {\n";
       op += "auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
       op += "if (idx < numElements) {\n";
-      op += "out[idx] = data[idx] >= T(0) ? data[idx] : 0;\n";
+      op += "out[idx] = data[idx] >= T(0) ? data[idx] : T(0);\n";
       op += "}\n";
       op += "}\n";
       op += "};\n";

@@ -37,6 +37,7 @@ void RModel_Base::GenerateHeaderInfo(std::string& hgname) {
     // code is finalized, followed by the other includes
     for (auto &i : fCustomOpHeaders)
         fHeaderIncludesTail += "#include \"" + i + "\"\n";
+    fHeaderIncludesTail += "#include <SOFIE/RFloat16.hxx>\n";
     fGC += kHelperIncludesMarker;
 
     fGC += "\nnamespace SOFIE_" + fName + "{\n";
@@ -116,6 +117,8 @@ void RModel_Base::GenerateHeaderInfo_GPU_ALPAKA(std::string& hgname) {
     // custom operator headers
     fHeaderIncludesTail += "#include <alpaka/alpaka.hpp>\n";
     fHeaderIncludesTail += "#include <sofieBLAS/sofieBLAS.hpp>\n";
+    fHeaderIncludesTail += "#include <SOFIE/RFloat16.hxx>\n";
+    fHeaderIncludesTail += "#include <SOFIE/RNativeBlas.hxx>\n";
     for (auto &i : fCustomOpHeaders)
         fHeaderIncludesTail += "#include \"" + i + "\"\n";
     fGC += kHelperIncludesMarker;
