@@ -231,11 +231,8 @@ public:
    std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {
       if (fShapeX.empty())
          throw std::runtime_error("SOFIE Operator TopK called to Generate without being initialized first");
-      if (fKIsParam)
-         throw std::runtime_error("SOFIE Operator TopK GPU code generation requires K to be known at initialization");
 
       std::string CMP = fAttrLargest ? ">" : "<";
-      std::string K = std::to_string(fRequestedK);
       std::string P = std::to_string(fBlockSize);
       // unused list slots hold the value that loses every comparison
       std::string worst = fAttrLargest ? "std::numeric_limits<T>::lowest()" : "std::numeric_limits<T>::max()";
@@ -245,6 +242,110 @@ public:
       auto beats = [&](const std::string &aV, const std::string &aI, const std::string &bV, const std::string &bI) {
          return "(" + aV + " " + CMP + " " + bV + " || (" + aV + " == " + bV + " && " + aI + " < " + bI + "))";
       };
+
+      // Runtime-K path: K is not known at code-generation time, so fixed-size
+      // register/shared K-lists cannot be used. Run topKCount passes of lock-free
+      // warp-shuffle Top-1 selection, each pass finding the best element strictly
+      // worse than the previous pass's (prevV, prevI) under the exact tie-break
+      // order. Uses only O(P/32) shared memory regardless of K and is safe on both
+      // 32-wide NVIDIA warps and 64-wide AMD wavefronts.
+      if (fKIsParam) {
+         std::string op = "\n//------ TopK_KERNEL_ALPAKA (runtime K)\n";
+         op += "struct " + kname + " {\n";
+         op += "template<typename TAcc, typename T>\n";
+         op += "ALPAKA_FN_ACC void operator()(\n";
+         op += "TAcc const& acc,\n";
+         op += "T const* __restrict__ x,\n";
+         op += "T* __restrict__ vals,\n";
+         op += "int64_t* __restrict__ inds,\n";
+         op += "std::size_t const numSlices,\n";
+         op += "std::size_t const nAfter,\n";
+         op += "std::size_t const nElAxis,\n";
+         op += "std::size_t const topKCount,\n";
+         op += "std::size_t const strideXAxis,\n";
+         op += "std::size_t const strideXBefore,\n";
+         op += "std::size_t const strideYAxis,\n";
+         op += "std::size_t const strideYBefore";
+         if (fHasStridedInput)
+            op += ",\nsofie_strided_layout<" + std::to_string(fShapeX.size()) + "> const layoutX";
+         op += ") const {\n\n";
+
+         op += "auto const slice = alpaka::getIdx<alpaka::Grid, alpaka::Blocks>(acc)[0];\n";
+         op += "auto const tid = alpaka::getIdx<alpaka::Block, alpaka::Threads>(acc)[0];\n";
+         op += "if (slice >= numSlices) return;\n\n";
+
+         op += "std::int32_t const warpSize = alpaka::warp::getSize(acc);\n";
+         op += "std::int32_t const laneId = static_cast<std::int32_t>(tid) % warpSize;\n";
+         op += "std::int32_t const warpId = static_cast<std::int32_t>(tid) / warpSize;\n";
+         op += "std::int32_t const nWarps = (" + P + " + warpSize - 1) / warpSize;\n";
+         op += "std::int32_t const effWarp = (warpSize < " + P + ") ? warpSize : " + P + ";\n\n";
+
+         op += "std::size_t const i = slice / nAfter;\n";
+         op += "std::size_t const j = slice % nAfter;\n";
+         op += "std::size_t const xbase = i * strideXBefore + j;\n";
+         op += "std::size_t const ybase = i * strideYBefore + j;\n\n";
+
+         op += "auto& wVals = alpaka::declareSharedVar<T[(" + P + " + 31) / 32], __COUNTER__>(acc);\n";
+         op += "auto& wInds = alpaka::declareSharedVar<int64_t[(" + P + " + 31) / 32], __COUNTER__>(acc);\n";
+         op += "auto& prevV = alpaka::declareSharedVar<T, __COUNTER__>(acc);\n";
+         op += "auto& prevI = alpaka::declareSharedVar<int64_t, __COUNTER__>(acc);\n\n";
+
+         op += "for (std::size_t s = 0; s < topKCount; ++s) {\n";
+         op += "T bestV = " + worst + ";\n";
+         op += "int64_t bestI = -1;\n";
+         op += "T const cutV = (s > 0) ? prevV : " + worst + ";\n";
+         op += "int64_t const cutI = (s > 0) ? prevI : -1;\n\n";
+
+         op += "for (std::size_t idx = tid; idx < nElAxis; idx += " + P + "u) {\n";
+         op += "T const v = " + (fHasStridedInput ? StridedKernelRead("x", "layoutX", "xbase + strideXAxis * idx")
+                                                   : std::string("x[xbase + strideXAxis * idx]")) + ";\n";
+         op += "int64_t const vi = static_cast<int64_t>(idx);\n";
+         op += "bool const eligible = (s == 0) || " + beats("cutV", "cutI", "v", "vi") + ";\n";
+         op += "if (eligible && (bestI < 0 || " + beats("v", "vi", "bestV", "bestI") + ")) {\n";
+         op += "bestV = v; bestI = vi;\n";
+         op += "}\n";
+         op += "}\n\n";
+
+         op += "for (std::int32_t offset = effWarp / 2; offset > 0; offset >>= 1) {\n";
+         op += "T const oV = alpaka::warp::shfl_down(acc, bestV, static_cast<std::uint32_t>(offset));\n";
+         op += "int64_t const oI = alpaka::warp::shfl_down(acc, bestI, static_cast<std::uint32_t>(offset));\n";
+         op += "if (oI >= 0 && (bestI < 0 || " + beats("oV", "oI", "bestV", "bestI") + ")) {\n";
+         op += "bestV = oV; bestI = oI;\n";
+         op += "}\n";
+         op += "}\n\n";
+
+         op += "if (laneId == 0) {\n";
+         op += "wVals[warpId] = bestV;\n";
+         op += "wInds[warpId] = bestI;\n";
+         op += "}\n";
+         op += "alpaka::syncBlockThreads(acc);\n\n";
+
+         op += "if (warpId == 0) {\n";
+         op += "bestV = laneId < nWarps ? wVals[laneId] : " + worst + ";\n";
+         op += "bestI = laneId < nWarps ? wInds[laneId] : -1;\n";
+         op += "for (std::int32_t offset = effWarp / 2; offset > 0; offset >>= 1) {\n";
+         op += "T const oV = alpaka::warp::shfl_down(acc, bestV, static_cast<std::uint32_t>(offset));\n";
+         op += "int64_t const oI = alpaka::warp::shfl_down(acc, bestI, static_cast<std::uint32_t>(offset));\n";
+         op += "if (oI >= 0 && (bestI < 0 || " + beats("oV", "oI", "bestV", "bestI") + ")) {\n";
+         op += "bestV = oV; bestI = oI;\n";
+         op += "}\n";
+         op += "}\n";
+         op += "if (laneId == 0) {\n";
+         op += "vals[ybase + strideYAxis * s] = bestV;\n";
+         op += "inds[ybase + strideYAxis * s] = bestI;\n";
+         op += "prevV = bestV;\n";
+         op += "prevI = bestI;\n";
+         op += "}\n";
+         op += "}\n";
+         op += "alpaka::syncBlockThreads(acc);\n";
+         op += "}\n";
+         op += "}\n";
+         op += "};\n";
+
+         return op;
+      }
+
+      std::string K = std::to_string(fRequestedK);
 
       /* Shuffle rounds over one warp: each round the lower half of the active lanes
          fetches its partner's list and merges it into its own, so after log2(warpSize)
@@ -360,23 +461,25 @@ public:
    }
 
    std::vector<std::pair<std::string, std::string>> GetOutputCapacities_GPU_ALPAKA() const override {
-      if (!fAxisIsDynamic || fShapeX.empty())
+      if ((!fAxisIsDynamic && !fKIsParam) || fShapeX.empty())
          return {};
       size_t axis = fAttrAxis < 0 ? fShapeX.size() + fAttrAxis : fAttrAxis;
       auto sx = UTILITY::ComputeSliceInfo(fShapeX, axis);
-      std::string maxLen = "((" + sx.nBefore + ") * (" + sx.nAfter + ") * " + std::to_string(fRequestedK) + "u)";
+      std::string maxK = fKIsParam ? ("(" + sx.nElements + ")") : (std::to_string(fRequestedK) + "u");
+      std::string maxLen = "((" + sx.nBefore + ") * (" + sx.nAfter + ") * " + maxK + ")";
       return {{fNVal, maxLen}, {fNInd, maxLen}};
    }
 
    std::string GenerateInitCode_GPU_ALPAKA() override {
-      if (!fAxisIsDynamic)
+      if (!fAxisIsDynamic && !fKIsParam)
          return "";
       if (fShapeX.empty())
          throw std::runtime_error("SOFIE Operator TopK called to Generate without being initialized first");
 
       size_t axis = fAttrAxis < 0 ? fShapeX.size() + fAttrAxis : fAttrAxis;
       auto sx = UTILITY::ComputeSliceInfo(fShapeX, axis);
-      std::string maxLen = "((" + sx.nBefore + ") * (" + sx.nAfter + ") * " + std::to_string(fRequestedK) + "u)";
+      std::string maxK = fKIsParam ? ("(" + sx.nElements + ")") : (std::to_string(fRequestedK) + "u");
+      std::string maxLen = "((" + sx.nBefore + ") * (" + sx.nAfter + ") * " + maxK + ")";
 
       std::string out;
       if (!IsOutputPooled(fNVal))
@@ -398,7 +501,7 @@ public:
       std::string n = fNVal;
 
       std::stringstream out;
-      out << "\n//-- TopK_GPU_ALPAKA (hierarchical)\n";
+      out << "\n//-- TopK_GPU_ALPAKA (" << (fKIsParam ? "runtime K" : "hierarchical") << ")\n";
       if (fHasStridedInput)
          out << GenerateStridedBroadcastLayout(opName + "_X", fNX, fShapeX, fShapeX.size(), fShapeX);
       out << "{\n";
@@ -406,6 +509,7 @@ public:
       out << "std::size_t const topkNElAxis_"   << n << " = static_cast<std::size_t>(" << sx.nElements << ");\n";
       out << "std::size_t const topkTopKCount_" << n << " = static_cast<std::size_t>(" << fK.GetVal() << ");\n\n";
 
+      out << "if (topkNumSlices_" << n << " > 0 && topkTopKCount_" << n << " > 0) {\n";
       out << "alpaka::WorkDivMembers<Dim, Idx> workDiv_" << n << "(\n";
       out << "Vec::all(Idx{topkNumSlices_" << n << "}),\n";
       out << "Vec::all(Idx{" << P << "u}),\n";
@@ -423,6 +527,7 @@ public:
           << ", static_cast<std::size_t>(" << sy.strideAxis << ")"
           << ", static_cast<std::size_t>(" << sy.strideBefore << ")"
           << (fHasStridedInput ? ", layout_" + opName + "_X" : std::string()) << ");\n";
+      out << "}\n";
       out << "}\n";
       return out.str();
    }

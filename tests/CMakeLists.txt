@@ -211,6 +211,20 @@ SOFIE_ADD_TEST(
 )
 
 SOFIE_GENERATE_EXECUTABLE(
+  emitTopKDynKModels
+  models/TopKDynKModelGenerator.cxx
+  LIBRARIES SOFIE_core
+  FIXTURES_SETUP sofie-topk-dynk-emit-build
+)
+
+SOFIE_ADD_TEST(
+  EmitTopKDynKModels
+  COMMAND ./emitTopKDynKModels
+  FIXTURES_REQUIRED sofie-topk-dynk-emit-build
+  FIXTURES_SETUP sofie-topk-dynk-emit
+)
+
+SOFIE_GENERATE_EXECUTABLE(
   TestStridedInput
   cpu/TestStridedInput.cxx
   LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main BLAS::BLAS
@@ -284,6 +298,7 @@ SOFIE_GENERATE_EXECUTABLE(
     alpaka/TestAlpakaElementwiseUnary.cxx
     alpaka/TestAlpakaElementwiseBinaryLogic.cxx
     alpaka/TestAlpakaReduce.cxx
+    alpaka/TestAlpakaTopKDynK.cxx
     alpaka/TestAlpakaShapeIndexing.cxx
     alpaka/TestAlpakaGNN.cxx
     alpaka/TestAlpakaPool.cxx
@@ -316,7 +331,7 @@ SOFIE_GENERATE_EXECUTABLE(
       TestCustomModelsFromONNXForAlpakaCuda
       ${ALPAKA_TEST_SOURCES}
       LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
-      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit;sofie-topk-dynk-emit
       FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
     )
 
@@ -401,7 +416,7 @@ SOFIE_GENERATE_EXECUTABLE(
       TestCustomModelsFromONNXForAlpakaHip
       ${ALPAKA_TEST_SOURCES}
       LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
-      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit;sofie-topk-dynk-emit
       FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
     )
 
