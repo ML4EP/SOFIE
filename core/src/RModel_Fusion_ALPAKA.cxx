@@ -16,6 +16,7 @@
 #include "SOFIE/RModel.hxx"
 #include "SOFIE/RModelFusion_ALPAKA.hxx"
 #include "SOFIE/operators/ROperator_ALPAKA.hxx"
+#include "SOFIE/operators/ROperator_Conv.hxx"
 #include "SOFIE/operators/ROperator_Gemm.hxx"
 #include "SOFIE/operators/ROperator_LeakyRelu.hxx"
 #include "SOFIE/operators/ROperator_Relu.hxx"
@@ -180,6 +181,7 @@ public:
    Fusion::Plan Run()
    {
       FuseGemmActivations();
+      FuseConvActivations();
       BuildUses();
       EnumerateSpecial();
       EnumerateDag();
@@ -411,6 +413,48 @@ private:
             gemm->SetActivation(EActivationType::RELU);
 
          gemm->UpdateFusableTensorName(std::string(activationOutputs[0]), [](const std::string &) {});
+         plan.skip.insert(activationOpIdx);
+      }
+   }
+
+   void FuseConvActivations()
+   {
+      std::unordered_map<std::string, size_t> consumerCount;
+
+      for (const auto &op : m.fOperators) {
+         for (const auto &inputName : op->GetOpInputTensors())
+            ++consumerCount[std::string(inputName)];
+      }
+
+      for (size_t opIdx = 0; opIdx + 1 < m.fOperators.size(); ++opIdx) {
+         const size_t activationOpIdx = opIdx + 1;
+
+         if (plan.skip.count(opIdx) || plan.skip.count(activationOpIdx))
+            continue;
+
+         auto *conv = dynamic_cast<ROperator_Conv<float> *>(m.fOperators[opIdx].get());
+
+         if (!conv || conv->GetActivationType() != EActivationType::UNDEFINED)
+            continue;
+
+         auto *relu = dynamic_cast<ROperator_Relu<float> *>(m.fOperators[activationOpIdx].get());
+
+         if (!relu)
+            continue;
+
+         const std::string convOutput = conv->GetFusableOutputTensorName();
+         const auto activationInputs = Op(activationOpIdx).GetOpInputTensors();
+         const auto activationOutputs = Op(activationOpIdx).GetOpOutputTensors();
+
+         if (convOutput.empty() || activationInputs.size() != 1 || activationOutputs.size() != 1)
+            continue;
+
+         if (convOutput != std::string(activationInputs[0]) || consumerCount[convOutput] != 1 || IsOutput(convOutput))
+            continue;
+
+         conv->SetActivation(EActivationType::RELU);
+         conv->UpdateFusableTensorName(std::string(activationOutputs[0]), [](const std::string &) {});
+         plan.internal.insert(convOutput);
          plan.skip.insert(activationOpIdx);
       }
    }

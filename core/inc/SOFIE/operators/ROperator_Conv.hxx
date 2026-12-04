@@ -44,6 +44,8 @@ private:
 
    size_t fDim;   // dimension of the convolution
 
+   EActivationType fActivation = EActivationType::UNDEFINED;
+
 
    bool IsDepthwise1D_GPU() const
    {
@@ -691,7 +693,10 @@ public:
          op += "value += input[inputIdx] * weight[channel * " + std::to_string(kWidth) + "u + kw];\n";
          op += "}\n";
          op += "}\n";
-         op += "output[elemIdx] = value;\n";
+         if (fActivation == EActivationType::RELU)
+            op += "output[elemIdx] = value > static_cast<T>(0) ? value : static_cast<T>(0);\n";
+         else
+            op += "output[elemIdx] = value;\n";
          op += "}\n";
          op += "}\n";
          op += "};\n\n";
@@ -1005,6 +1010,15 @@ public:
       out << "std::size_t const out_offset = n * ("
          << strideY[0].GetVal() << ");\n\n";
 
+      auto emitGemmCall = [&](const std::string &wPtr, const std::string &outPtr, const char *betaStr) {
+         const char *blasCall = (fActivation == EActivationType::RELU) ? "blas.matmulrelu(" : "blas.matmul(";
+         out << blasCall << "'n', 'n', "
+             << gemm.m << ", " << gemm.n << ", " << gemm.k
+             << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << imcol << ")"
+             << ", " << wPtr
+             << ", " << betaStr << ", " << outPtr << ");\n\n";
+      };
+
       // -----------------------------------------------------------------------
       // Step 3 + 4: Im2Col then GEMM — structure differs for grouped vs non-grouped
       // -----------------------------------------------------------------------
@@ -1036,18 +1050,12 @@ public:
                   << ", static_cast<Idx>(" << biasElements << "));\n";
                out << "}\n\n";
                out << "// Step 4b: GEMM beta=1 accumulates onto bias-initialised output\n";
-               out << "blas.matmul('n', 'n', "
-                  << gemm.m << ", " << gemm.n << ", " << gemm.k
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << imcol << ")"
-                  << ", alpaka::getPtrNative(deviceBuf_" << convK << ")"
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << fNY << ") + out_offset);\n\n";
+               emitGemmCall("alpaka::getPtrNative(deviceBuf_" + convK + ")",
+                            "alpaka::getPtrNative(deviceBuf_" + fNY + ") + out_offset", "1.0f");
          } else {
                out << "// Step 4: GEMM beta=0 (no bias)\n";
-               out << "blas.matmul('n', 'n', "
-                  << gemm.m << ", " << gemm.n << ", " << gemm.k
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << imcol << ")"
-                  << ", alpaka::getPtrNative(deviceBuf_" << convK << ")"
-                  << ", 0.0f, alpaka::getPtrNative(deviceBuf_" << fNY << ") + out_offset);\n\n";
+               emitGemmCall("alpaka::getPtrNative(deviceBuf_" + convK + ")",
+                            "alpaka::getPtrNative(deviceBuf_" + fNY + ") + out_offset", "0.0f");
          }
 
       } else {
@@ -1085,17 +1093,11 @@ public:
                   << ", static_cast<std::size_t>(" << gemm.m << ")"
                   << ", static_cast<Idx>(" << groupBiasElements << "));\n";
                out << "}\n\n";
-               out << "blas.matmul('n', 'n', "
-                  << gemm.m << ", " << gemm.n << ", " << gemm.k
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << imcol << ")"
-                  << ", alpaka::getPtrNative(deviceBuf_" << convK << ") + f_offset"
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << fNY << ") + g_out_offset);\n\n";
+               emitGemmCall("alpaka::getPtrNative(deviceBuf_" + convK + ") + f_offset",
+                            "alpaka::getPtrNative(deviceBuf_" + fNY + ") + g_out_offset", "1.0f");
          } else {
-               out << "blas.matmul('n', 'n', "
-                  << gemm.m << ", " << gemm.n << ", " << gemm.k
-                  << ", 1.0f, alpaka::getPtrNative(deviceBuf_" << imcol << ")"
-                  << ", alpaka::getPtrNative(deviceBuf_" << convK << ") + f_offset"
-                  << ", 0.0f, alpaka::getPtrNative(deviceBuf_" << fNY << ") + g_out_offset);\n\n";
+               emitGemmCall("alpaka::getPtrNative(deviceBuf_" + convK + ") + f_offset",
+                            "alpaka::getPtrNative(deviceBuf_" + fNY + ") + g_out_offset", "0.0f");
          }
          out << "}\n"; // end group loop
       }
@@ -1109,10 +1111,26 @@ public:
    std::vector<std::string> GetBlasRoutines() override { return { std::string("Gemm"), std::string("Axpy") }; }
 
 
-   std::string GetBlasConfig(){
+   std::string GetFusableOutputTensorName() override {
+      return fNY;
+   }
+
+   void UpdateFusableTensorName(std::string fusable_tensor_name, const std::function<void(const std::string&)>& removal_func) override {
+      removal_func(fNY);
+      fNY = fusable_tensor_name;
+      fOutputTensorNames[0] = fNY;
+   }
+
+   EActivationType GetActivationType() const { return fActivation; }
+   void SetActivation(EActivationType act) { fActivation = act; }
+
+   std::string GetBlasConfig() override {
+      if (IsDepthwise1D_GPU())
+         return "";
       auto gemm = GetGemmInfo();
       std::string n = std::to_string(gemm.n), k = std::to_string(gemm.k);
-      return gemm.m + ", " + n + ", " + k + ", " + gemm.m + ", " + k + ", " + gemm.m + ", 'n', 'n', Epilogue::Default";
+      std::string epilogue = (fActivation == EActivationType::RELU) ? "Epilogue::Relu" : "Epilogue::Default";
+      return gemm.m + ", " + n + ", " + k + ", " + gemm.m + ", " + k + ", " + gemm.m + ", 'n', 'n', " + epilogue;
    }
 
 };

@@ -211,6 +211,20 @@ SOFIE_ADD_TEST(
 )
 
 SOFIE_GENERATE_EXECUTABLE(
+  emitConvReluModels
+  models/ConvReluModelGenerator.cxx
+  LIBRARIES SOFIE_core
+  FIXTURES_SETUP sofie-conv-relu-emit-build
+)
+
+SOFIE_ADD_TEST(
+  EmitConvReluModels
+  COMMAND ./emitConvReluModels
+  FIXTURES_REQUIRED sofie-conv-relu-emit-build
+  FIXTURES_SETUP sofie-conv-relu-emit
+)
+
+SOFIE_GENERATE_EXECUTABLE(
   TestStridedInput
   cpu/TestStridedInput.cxx
   LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main BLAS::BLAS
@@ -280,6 +294,7 @@ SOFIE_GENERATE_EXECUTABLE(
   set(ALPAKA_TEST_SOURCES
     alpaka/TestAlpakaLinear.cxx
     alpaka/TestAlpakaConv.cxx
+    alpaka/TestAlpakaConvRelu.cxx
     alpaka/TestAlpakaNormalization.cxx
     alpaka/TestAlpakaElementwiseUnary.cxx
     alpaka/TestAlpakaElementwiseBinaryLogic.cxx
@@ -316,7 +331,7 @@ SOFIE_GENERATE_EXECUTABLE(
       TestCustomModelsFromONNXForAlpakaCuda
       ${ALPAKA_TEST_SOURCES}
       LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
-      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit;sofie-conv-relu-emit
       FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
     )
 
@@ -401,7 +416,7 @@ SOFIE_GENERATE_EXECUTABLE(
       TestCustomModelsFromONNXForAlpakaHip
       ${ALPAKA_TEST_SOURCES}
       LIBRARIES SOFIE_core GTest::gtest GTest::gtest_main
-      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit
+      FIXTURES_REQUIRED sofie-compile-models-onnx-alpaka;sofie-lowrank-emit;sofie-strided-emit;sofie-external-stream-emit;sofie-custom-memory-emit;sofie-conv-relu-emit
       FIXTURES_SETUP sofie-test-models-onnx-alpaka-build
     )
 
