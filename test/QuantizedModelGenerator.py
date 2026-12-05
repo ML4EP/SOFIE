@@ -1889,6 +1889,95 @@ def emit_fp16_family():
     emit_fp16_gelu()
 
 
+
+def bf16_values(name, values, shape):
+    """Native BF16 bits; refuse fixture values that need rounding."""
+    exact = np.array(values, dtype=np.float32)
+    codes = exact.astype(ml_dtypes.bfloat16)
+    if not np.array_equal(codes.astype(np.float32), exact):
+        raise SystemExit(f"{name}: values are not exact in BF16")
+    return helper.make_tensor(name, TensorProto.BFLOAT16, shape, codes.view(np.uint16).tobytes(), raw=True)
+
+
+def emit_bf16_family():
+    bf = TensorProto.BFLOAT16
+    emit21("BF16_CastRoundTrip", [cast("x", "xb", bf), cast("xb", "y", F32)],
+           [vi("x", F32, [64])], [vi("y", F32, [64])], [])
+    m, k, n = 8, 16, 24
+    for scaled in (False, True):
+        name = "BF16_Gemm_Scaled" if scaled else "BF16_Gemm_Bias"
+        emit21(name, [cast("x", "xb", bf),
+                      node("Gemm", ["xb", "w", "b"], ["y"], transB=1,
+                           alpha=0.75 if scaled else 1.0, beta=0.3 if scaled else 1.0)],
+               [vi("x", F32, [m, k])], [vi("y", bf, [m, n])],
+               [bf16_values("w", [_fp16_w(i) for i in range(n * k)], [n, k]),
+                bf16_values("b", [_fp16_b(i) for i in range(n)], [n])])
+    emit21("BF16_MatMul_Add",
+           [cast("x", "xb", bf), node("MatMul", ["xb", "w"], ["mm"]),
+            node("Add", ["mm", "b"], ["s"]), node("Relu", ["s"], ["r"]), cast("r", "y", F32)],
+           [vi("x", F32, [8, 16])], [vi("y", F32, [8, 16])],
+           [bf16_values("w", [_fp16_w(i) for i in range(256)], [16, 16]),
+            bf16_values("b", [_fp16_b(i) for i in range(16)], [16])])
+    emit21("BF16_BatchedMatMul",
+           [cast("q", "qb", bf), node("Transpose", ["q"], ["kt"], perm=[0, 1, 3, 2]),
+            cast("kt", "kb", bf), node("MatMul", ["qb", "kb"], ["s"]), cast("s", "y", F32)],
+           [vi("q", F32, [2, 4, 8, 16])], [vi("y", F32, [2, 4, 8, 8])], [])
+    emit21("BF16_BatchedCodes",
+           [cast("q", "qb", bf), node("Transpose", ["q"], ["kt"], perm=[0, 1, 3, 2]),
+            cast("kt", "kb", bf), node("MatMul", ["qb", "kb"], ["y"])],
+           [vi("q", F32, [2, 4, 8, 16])], [vi("y", bf, [2, 4, 8, 8])], [])
+    emit21("BF16_MovementCarrier",
+           [cast("x", "xb", bf), node("Reshape", ["xb", "shape"], ["r"]),
+            node("Transpose", ["r"], ["t"], perm=[1, 0]), node("MatMul", ["t", "w"], ["s"]), cast("s", "y", F32)],
+           [vi("x", F32, [8, 32])], [vi("y", F32, [64, 4])],
+           [from_values("shape", np.int64, [2], [4, 64]), bf16_values("w", [_fp16_w(i) for i in range(16)], [4, 4])])
+    emit21("BF16_Chain",
+           [node("Gemm", ["x", "w1", "b"], ["h"]), node("Relu", ["h"], ["r"]),
+            node("Gemm", ["r", "w2", "b"], ["y"])],
+           [vi("x", bf, [2, 8])], [vi("y", bf, [2, 8])],
+           [bf16_values("w1", [_fp16_w(i) / 4 for i in range(64)], [8, 8]),
+            bf16_values("w2", [_fp16_w(i) / 4 for i in range(64)], [8, 8]),
+            bf16_values("b", [_fp16_b(i) / 8 for i in range(8)], [8])])
+    emit21("BF16_MixedFormats",
+           [cast("x", "xh", F16), node("MatMul", ["xh", "wh"], ["h"]), cast("h", "yh", F32),
+            cast("x", "xb", bf), node("MatMul", ["xb", "wb"], ["b"]), cast("b", "yb", F32),
+            cast("x", "cross_h", F16), cast("cross_h", "cross_b", bf),
+            cast("cross_b", "back", F16), cast("back", "roundtrip", F32)],
+           [vi("x", F32, [8, 16])], [vi("yh", F32, [8, 16]), vi("yb", F32, [8, 16]), vi("roundtrip", F32, [8, 16])],
+           [fp16_values("wh", [_fp16_w(i) for i in range(256)], [16, 16]),
+            bf16_values("wb", [_fp16_w(i) for i in range(256)], [16, 16])])
+    for depthwise in (False, True):
+        c, hw, kernel = 4, 8, 3
+        oc = c if depthwise else 8
+        shape = [oc, 1 if depthwise else c, kernel, kernel]
+        emit21("BF16_DepthwiseConv" if depthwise else "BF16_Conv",
+               [cast("x", "xb", bf),
+                node("Conv", ["xb", "wb", "bb"], ["conv"], group=c if depthwise else 1,
+                     kernel_shape=[kernel, kernel], pads=[1, 1, 1, 1], strides=[1, 1]),
+                cast("conv", "y", F32)],
+               [vi("x", F32, [1, c, hw, hw])], [vi("y", F32, [1, oc, hw, hw])],
+               [bf16_values("wb", [_fp16_w(i) for i in range(int(np.prod(shape)))], shape),
+                bf16_values("bb", [_fp16_b(i) for i in range(oc)], [oc])])
+    for op in ("Add", "Mul"):
+        rows, cols = 8, 16
+        values = [_fp16_b(i) for i in range(cols)] if op == "Add" else [1.25 + (i % 3) * 0.5 for i in range(cols)]
+        emit21(f"BF16_NativeElementwise{op}",
+               [cast("x", "xb", bf), node(op, ["xb", "cb"], ["r"]), cast("r", "y", F32)],
+               [vi("x", F32, [rows, cols])], [vi("y", F32, [rows, cols])],
+               [bf16_values("cb", values, [1, cols])])
+    emit21("BF16_GatherTable", [node("Gather", ["tb", "indices"], ["g"], axis=0), cast("g", "y", F32)],
+           [vi("indices", TensorProto.INT64, [3])], [vi("y", F32, [3, 4])],
+           [bf16_values("tb", [_fp16_w(i) * 1.5 for i in range(6 * 4)], [6, 4])])
+    emit21("BF16_LayerNorm",
+           [cast("x", "xb", bf), node("LayerNormalization", ["xb", "gb", "bb"], ["ln"], axis=-1, epsilon=1e-5),
+            cast("ln", "y", F32)],
+           [vi("x", F32, [8, 32])], [vi("y", F32, [8, 32])],
+           [bf16_values("gb", [1.0 + (i % 4) * 0.25 for i in range(32)], [32]),
+            bf16_values("bb", [_fp16_b(i) * 0.25 for i in range(32)], [32])])
+    emit21("BF16_Softmax", [cast("x", "xb", bf), node("Softmax", ["xb"], ["p"], axis=-1), cast("p", "y", F32)],
+           [vi("x", F32, [8, 32])], [vi("y", F32, [8, 32])], [])
+
+
 def main():
     emit_depthwise_conv()
     emit_asymmetric_conv()
@@ -1947,6 +2036,7 @@ def main():
     emit_qdq_gather(per_channel=False)
     emit_qdq_gather(per_channel=True)
     emit_fp16_family()
+    emit_bf16_family()
 
 
 if __name__ == "__main__":

@@ -71,6 +71,7 @@ ParserFuncSignature ParseRNN = [](RModelParser_ONNX &parser, const onnx::NodePro
    }
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_RNN<float>(attr_activation_alpha, attr_activation_beta, attr_activations, attr_clip,

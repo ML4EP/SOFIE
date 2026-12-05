@@ -33,6 +33,13 @@ const QuantGemmTraits kFp16Traits{
    /*fusedBiasType=*/ETensorType::FLOAT16, /*fusedExactOnly=*/true, /*addsResidual=*/true,
    /*requiresOcpFloat8=*/false};
 
+const QuantGemmTraits kBf16Traits{
+   EQuantGemmFamily::Bf16, "bf16", ETensorType::BFLOAT16, ETensorType::FLOAT,
+   /*kAlignment=*/8,       /*nAlignment=*/8,
+   /*integerAccumulate=*/false, /*scalesInLibrary=*/false, /*fusedCodesOutput=*/true,
+   /*fusedBiasType=*/ETensorType::BFLOAT16, /*fusedExactOnly=*/true, /*addsResidual=*/true,
+   /*requiresOcpFloat8=*/false};
+
 // Narrower signed grids (int2..int7) also store int8 values and would multiply exactly on these
 // kernels; they are not selected yet because no test covers them.
 bool IsSignedInt8(const QuantSpec &spec)
@@ -58,9 +65,19 @@ std::string Fp16(const std::string &ptr, bool writable = false)
    return "reinterpret_cast<" + kBlasType + (writable ? "Fp16Type *>(" : "Fp16Type const *>(") + ptr + ")";
 }
 
+std::string Bf16(const std::string &ptr, bool writable = false)
+{
+   return "reinterpret_cast<" + kBlasType + (writable ? "Bf16Type *>(" : "Bf16Type const *>(") + ptr + ")";
+}
+
 bool IsPerTensorFp16(const QuantSpec &spec)
 {
    return spec.IsDefined() && spec.encoding == EQuantEncoding::FP16 && spec.IsPerTensor();
+}
+
+bool IsPerTensorBf16(const QuantSpec &spec)
+{
+   return spec.IsDefined() && spec.encoding == EQuantEncoding::BF16 && spec.IsPerTensor();
 }
 
 } // namespace
@@ -71,6 +88,7 @@ const QuantGemmTraits &GemmTraits(EQuantGemmFamily family)
    case EQuantGemmFamily::Int8: return kInt8Traits;
    case EQuantGemmFamily::E4M3: return kE4M3Traits;
    case EQuantGemmFamily::Fp16: return kFp16Traits;
+   case EQuantGemmFamily::Bf16: return kBf16Traits;
    }
    throw std::logic_error("SOFIE quantization: unknown GEMM family");
 }
@@ -85,6 +103,8 @@ std::optional<EQuantGemmFamily> SelectGemmFamily(const QuantSpec &x, const Quant
       return EQuantGemmFamily::Int8;
    if (IsPerTensorFp16(x) && IsPerTensorFp16(w))
       return EQuantGemmFamily::Fp16;
+   if (IsPerTensorBf16(x) && IsPerTensorBf16(w))
+      return EQuantGemmFamily::Bf16;
    return std::nullopt;
 }
 
@@ -116,6 +136,15 @@ std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGe
       return "blas.matmulFp16Fp32(" + dims + ", 1.0f, " + Fp16(c.a) + ", " + Fp16(c.b) + ", 0.0f, " + floatNull +
              ", " + c.d + ", Epilogue::Default)";
    }
+   case EQuantGemmFamily::Bf16: {
+      const std::string floatNull = "static_cast<float const *>(nullptr)";
+      if (c.batched)
+         return "blas.matmulBf16Fp32StridedBatched(" + dims + ", 1.0f, " + Bf16(c.a) + ", " + c.strideA + "LL, " +
+                Bf16(c.b) + ", " + c.strideB + "LL, 0.0f, " + floatNull + ", " + c.d + ", " + c.strideD + "LL, " +
+                batchTail + ", Epilogue::Default)";
+      return "blas.matmulBf16Fp32(" + dims + ", 1.0f, " + Bf16(c.a) + ", " + Bf16(c.b) + ", 0.0f, " + floatNull +
+             ", " + c.d + ", Epilogue::Default)";
+   }
    }
    throw std::logic_error("SOFIE quantization: unknown GEMM family");
 }
@@ -128,6 +157,7 @@ std::optional<QuantGemmFusedResidual> QuantGemmFusedResidualFor(const QuantGemmT
       return std::nullopt;
    switch (traits.family) {
    case EQuantGemmFamily::Fp16:
+   case EQuantGemmFamily::Bf16:
       if (scale != 1.0 || !SameGrid(residual, output))
          return std::nullopt;
       return QuantGemmFusedResidual{};
@@ -176,6 +206,22 @@ std::string QuantGemmFusedCodesCall(const QuantGemmTraits &traits, const QuantGe
                 "LL, " + Fp16(c.b) + ", " + c.strideB + "LL, " + beta + ", " + bias + ", " + output + ", " +
                 c.strideD + "LL, " + std::to_string(c.batch) + ", " + f.epilogue + ")";
       return "blas.matmulFp16Fp16(" + dims + ", " + f.alpha + ", " + Fp16(c.a) + ", " + Fp16(c.b) + ", " + beta +
+             ", " + bias + ", " + output + ", " + f.epilogue + ")";
+   }
+   case EQuantGemmFamily::Bf16: {
+      if (!f.alphaVector.empty())
+         break;
+      const std::string bias =
+         f.bias.empty() ? "static_cast<" + kBlasType + "Bf16Type const *>(nullptr)" : Bf16(f.bias);
+      // A residual is C, read from its own buffer times beta; D is the output.
+      const std::string beta = f.residual.empty() ? "0.0f" : f.beta;
+      const std::string output =
+         (f.residual.empty() ? "" : Bf16(f.residual) + ", ") + Bf16(c.d, /*writable=*/true);
+      if (c.batched)
+         return "blas.matmulBf16Bf16StridedBatched(" + dims + ", " + f.alpha + ", " + Bf16(c.a) + ", " + c.strideA +
+                "LL, " + Bf16(c.b) + ", " + c.strideB + "LL, " + beta + ", " + bias + ", " + output + ", " +
+                c.strideD + "LL, " + std::to_string(c.batch) + ", " + f.epilogue + ")";
+      return "blas.matmulBf16Bf16(" + dims + ", " + f.alpha + ", " + Bf16(c.a) + ", " + Bf16(c.b) + ", " + beta +
              ", " + bias + ", " + output + ", " + f.epilogue + ")";
    }
    case EQuantGemmFamily::E4M3: break;

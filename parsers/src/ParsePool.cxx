@@ -59,6 +59,7 @@ ParserFuncSignature ParsePool = [](RModelParser_ONNX &parser, const onnx::NodePr
 
    std::string output_name = nodeproto.output(0);
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Pool<float>(op_mode, attr, input_name, output_name)); break;
    default:

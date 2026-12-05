@@ -45,6 +45,7 @@ ParserFuncSignature ParseGemm = [](RModelParser_ONNX &parser, const onnx::NodePr
 
    std::string output_name = nodeproto.output(0);
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       if (nodeproto.input_size() == 2) {

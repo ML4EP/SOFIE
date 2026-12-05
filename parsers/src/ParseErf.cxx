@@ -20,6 +20,7 @@ ParserFuncSignature ParseErf = [](RModelParser_ONNX &parser, const onnx::NodePro
    std::string output_name = nodeproto.output(0);
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Erf<float>(input_name, output_name)); break;
    default:

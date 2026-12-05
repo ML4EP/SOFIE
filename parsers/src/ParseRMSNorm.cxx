@@ -32,6 +32,7 @@ ParserFuncSignature ParseRMSNorm = [](RModelParser_ONNX &parser, const onnx::Nod
       parser.RegisterTensorType(yName, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_RMSNorm<float>>(axis, epsilon, xName, scaleName, yName);

@@ -32,6 +32,7 @@ ParserFuncSignature ParseExpand = [](RModelParser_ONNX &parser, const onnx::Node
 
    const std::string output_name = nodeproto.output(0);
    switch (input_type) {
+      case ETensorType::BFLOAT16:
       case ETensorType::FLOAT16:
       case ETensorType::FLOAT:
          op.reset(new ROperator_Expand<float>(input_name, shape_name, output_name));

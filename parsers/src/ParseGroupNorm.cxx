@@ -36,6 +36,7 @@ ParserFuncSignature ParseGroupNorm = [](RModelParser_ONNX &parser, const onnx::N
       parser.RegisterTensorType(yName, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_GroupNorm<float>>(numGroups, epsilon, xName, scaleName, biasName, yName);

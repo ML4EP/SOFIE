@@ -32,6 +32,7 @@ std::unique_ptr<ROperator> ParseComparision(RModelParser_ONNX &parser, const onn
 
    std::unique_ptr<ROperator> op;
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Comparision<float, Op>(nodeproto.input(0), nodeproto.input(1), output_name));

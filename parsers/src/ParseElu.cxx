@@ -27,6 +27,7 @@ ParserFuncSignature ParseElu = [](RModelParser_ONNX &parser, const onnx::NodePro
 
    std::string output_name = nodeproto.output(0);
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Elu<float>(attr_alpha, input_name, output_name)); break;
    default:

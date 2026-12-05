@@ -30,6 +30,7 @@ ParserFuncSignature ParseSelu = [](RModelParser_ONNX &parser, const onnx::NodePr
 
    std::string output_name = nodeproto.output(0);
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Selu<float>(attr_alpha, attr_gamma, input_name, output_name));

@@ -30,6 +30,7 @@ ParserFuncSignature ParseSDPA = [](RModelParser_ONNX &parser, const onnx::NodePr
       parser.RegisterTensorType(nameY, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_SDPA<float>>(nameQ, nameK, nameV, nameY, nameMask, scale);

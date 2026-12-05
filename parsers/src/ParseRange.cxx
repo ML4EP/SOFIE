@@ -32,6 +32,7 @@ ParserFuncSignature ParseRange = [](RModelParser_ONNX &parser, const onnx::NodeP
    std::string output_name = nodeproto.output(0);
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Range<float>(start, limit, delta, output_name)); break;
    case ETensorType::INT64: op.reset(new ROperator_Range<int64_t>(start, limit, delta, output_name)); break;

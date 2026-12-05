@@ -46,13 +46,14 @@ public:
                                                                       RModel &model) const override;
 };
 
-// Translates native low-precision tensors: ONNX Cast to FLOAT8E4M3FN / FLOAT16 and E4M3 / FLOAT16
-// initializers read directly by arithmetic. A Cast maps to Encode(scale 1) + Decode under the
-// Cast's output name; an initializer moves to "<name>_codes" behind a Decode, so its readers stay
-// unchanged. The ONNX parser turns every implicit FLOAT16 result into such a Cast.
+// Translates native low-precision tensors: ONNX Cast to FLOAT8E4M3FN / FLOAT16 / BFLOAT16 and
+// native low-precision initializers read directly by arithmetic. A Cast maps to Encode(scale 1) +
+// Decode under the Cast's output name; an initializer moves to "<name>_codes" behind a Decode, so
+// its readers stay unchanged. The ONNX parser turns every implicit FLOAT16 / BFLOAT16 result into
+// such a Cast.
 class NativeLowPrecisionFrontend final : public IQuantFrontend {
 public:
-   const char *Name() const override { return "native FP8 / FP16"; }
+   const char *Name() const override { return "native FP8 / FP16 / BF16"; }
    std::vector<std::unique_ptr<ROperator>> Prepare(RModel &model, QuantModelAccess &access) const override;
    std::optional<std::vector<std::unique_ptr<ROperator>>> Translate(const ROperator &op,
                                                                       RModel &model) const override;
