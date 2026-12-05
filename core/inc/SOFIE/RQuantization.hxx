@@ -48,16 +48,16 @@ inline std::string FloatLiteral(double value)
 
 // Kind of grid a fused boundary encodes onto. Integer and float8 grids share
 // value = (code - zeroPoint) * scale and differ only in the set of codes.
-enum class EQuantizationGridKind { Undefined = 0, Integer = 1, Float8E4M3 = 2, Float8E5M2 = 3, Float16 = 4 };
+enum class EQuantizationGridKind { Undefined = 0, Integer = 1, Float8E4M3 = 2, Float8E5M2 = 3, Float16 = 4, BFloat16 = 5 };
 
 struct QuantizationGrid {
    EQuantizationGridKind kind = EQuantizationGridKind::Undefined;
    double scale = 1.0;
-   std::int64_t zeroPoint = 0;   // Always 0 for float8 and fp16, which have no zero point.
+   std::int64_t zeroPoint = 0;   // Always 0 for float8, fp16 and bf16, which have no zero point.
    EQuantizationGranularity granularity = EQuantizationGranularity::PerTensor;
    EQuantizationRoundingMode rounding = EQuantizationRoundingMode::UNDEFINED;
    // Extremes of the representable code set: -128/127 for int8, -448/448 for E4M3,
-   // -65504/65504 for fp16.
+   // -65504/65504 for fp16, +-0x1.fep127 for bf16.
    double codeMin = 0.0;
    double codeMax = 0.0;
 
@@ -65,15 +65,16 @@ struct QuantizationGrid {
    bool IsFloatingPoint() const
    {
       return kind == EQuantizationGridKind::Float8E4M3 || kind == EQuantizationGridKind::Float8E5M2 ||
-             kind == EQuantizationGridKind::Float16;
+             kind == EQuantizationGridKind::Float16 || kind == EQuantizationGridKind::BFloat16;
    }
 };
 
-// Returns true for a per-tensor float grid without a zero point (E4M3 or fp16), which operators
-// can decode at their load with FloatGridDecodeExpression.
+// Returns true for a per-tensor float grid without a zero point (E4M3, fp16 or bf16), which
+// operators can decode at their load with FloatGridDecodeExpression.
 inline bool IsPerTensorLoadDecodableFloatGrid(const QuantizationGrid &grid)
 {
-   return (grid.kind == EQuantizationGridKind::Float8E4M3 || grid.kind == EQuantizationGridKind::Float16) &&
+   return (grid.kind == EQuantizationGridKind::Float8E4M3 || grid.kind == EQuantizationGridKind::Float16 ||
+           grid.kind == EQuantizationGridKind::BFloat16) &&
           grid.granularity == EQuantizationGranularity::PerTensor && grid.zeroPoint == 0 && grid.scale > 0.0;
 }
 
@@ -105,11 +106,12 @@ inline std::string IntegerEncodeExpression(const std::string &valueExpr, const Q
 }
 
 // Returns the encode onto a floating-point grid: the scale division in double, rounded to float,
-// then the fp16 encode (Float16) or the saturating E4M3 encode (float8).
+// then the fp16 (Float16), bf16 (BFloat16) or saturating E4M3 (float8) encode.
 inline std::string FloatGridEncodeExpression(const std::string &valueExpr, const QuantizationGrid &grid)
 {
    const char *encode =
-      grid.kind == EQuantizationGridKind::Float16 ? "EncodeFp16Scaled" : "EncodeE4M3Scaled";
+      grid.kind == EQuantizationGridKind::Float16 ? "EncodeFp16Scaled" :
+      grid.kind == EQuantizationGridKind::BFloat16 ? "EncodeBf16Scaled" : "EncodeE4M3Scaled";
    return std::string("SOFIE::QuantCodec::") + encode + "(static_cast<double>(" + valueExpr + "), " +
           ExactDoubleLiteral(grid.scale) + ")";
 }
@@ -117,6 +119,8 @@ inline std::string FloatGridEncodeExpression(const std::string &valueExpr, const
 // Returns the unscaled decode of a floating-point grid's code, as a double.
 inline std::string FloatGridDecodeExpression(const std::string &codeExpr, const QuantizationGrid &grid)
 {
+   if (grid.kind == EQuantizationGridKind::BFloat16)
+      return "SOFIE::QuantCodec::DecodeBf16(static_cast<std::uint16_t>(" + codeExpr + "))";
    if (grid.kind == EQuantizationGridKind::Float16)
       return "SOFIE::QuantCodec::DecodeFp16(static_cast<std::uint16_t>(" + codeExpr + "))";
    return "SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(" + codeExpr + "))";

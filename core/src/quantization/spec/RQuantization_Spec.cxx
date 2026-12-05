@@ -12,6 +12,7 @@ ETensorType QuantSpec::CodeType() const
    case EQuantEncoding::FP8E4M3: return ETensorType::FLOAT8E4M3FN;
    case EQuantEncoding::FP8E5M2: return ETensorType::FLOAT8E5M2;
    case EQuantEncoding::FP16: return ETensorType::FLOAT16;
+   case EQuantEncoding::BF16: return ETensorType::BFLOAT16;
    case EQuantEncoding::Integer:
       if (bitWidth <= 8)
          return isSigned ? ETensorType::INT8 : ETensorType::UINT8;
@@ -80,6 +81,15 @@ QuantSpec MakeFloat16QuantSpec(double scale)
    return spec;
 }
 
+QuantSpec MakeBFloat16QuantSpec(double scale)
+{
+   auto spec = MakeFloat16QuantSpec(scale);
+   spec.encoding = EQuantEncoding::BF16;
+   spec.codeMax = 0x1.fep127;
+   spec.codeMin = -spec.codeMax;
+   return spec;
+}
+
 bool SameGrid(const QuantSpec &a, const QuantSpec &b)
 {
    if (!a.IsDefined() || !b.IsDefined())
@@ -97,6 +107,7 @@ std::string ToString(const QuantSpec &spec)
    case EQuantEncoding::FP8E4M3: out << "fp8e4m3"; break;
    case EQuantEncoding::FP8E5M2: out << "fp8e5m2"; break;
    case EQuantEncoding::FP16: out << "fp16"; break;
+   case EQuantEncoding::BF16: out << "bf16"; break;
    case EQuantEncoding::Undefined: return "undefined";
    }
    if (spec.IsPerTensor())
@@ -129,6 +140,7 @@ QuantizationGrid ToQuantizationGrid(const QuantSpec &spec)
    case EQuantEncoding::FP8E4M3: grid.kind = EQuantizationGridKind::Float8E4M3; break;
    case EQuantEncoding::FP8E5M2: grid.kind = EQuantizationGridKind::Float8E5M2; break;
    case EQuantEncoding::FP16: grid.kind = EQuantizationGridKind::Float16; break;
+   case EQuantEncoding::BF16: grid.kind = EQuantizationGridKind::BFloat16; break;
    case EQuantEncoding::Undefined: return grid;
    }
    grid.scale = spec.Scale();

@@ -274,6 +274,113 @@ SOFIE_QUANT_CODEC_FN std::uint16_t EncodeFp16Scaled(double value, double scale)
 }
 #endif // SOFIE_QUANT_CODEC_EncodeFp16Scaled
 
+
+#ifndef SOFIE_QUANT_CODEC_DecodeBf16
+#define SOFIE_QUANT_CODEC_DecodeBf16
+// Decodes bfloat16 bits exactly (every bf16 value is the upper 16 bits of an IEEE binary32
+// float): 1 sign, 8 exponent (bias 127) and 7 mantissa bits. CUDA device code reinterprets
+// bits << 16 in one instruction; define SOFIE_QUANT_CODEC_PORTABLE to force the portable
+// arithmetic everywhere.
+SOFIE_QUANT_CODEC_FN float DecodeBf16(std::uint16_t bits)
+{
+#if defined(__CUDA_ARCH__) && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   const unsigned raw = static_cast<unsigned>(bits) << 16;
+   float result;
+   asm("mov.b32 %0, %1;" : "=f"(result) : "r"(raw));
+   return result;
+#else
+   const double sign = (bits & 0x8000u) ? -1.0 : 1.0;
+   const unsigned exponent = (bits >> 7) & 0xFFu;
+   const unsigned mantissa = bits & 0x7Fu;
+   if (exponent == 0xFFu)
+      return mantissa != 0 ? static_cast<float>(NAN) : static_cast<float>(sign) * static_cast<float>(INFINITY);
+   if (exponent == 0)
+      return static_cast<float>(sign * static_cast<double>(mantissa) * 0x1p-133);
+   int exp = static_cast<int>(exponent) - 127;
+   double power = 1.0;
+   double base = exp < 0 ? 0.5 : 2.0;
+   unsigned shift = static_cast<unsigned>(exp < 0 ? -exp : exp);
+   while (shift > 0u) {
+      if (shift & 1u)
+         power *= base;
+      shift >>= 1;
+      if (shift != 0u)
+         base *= base;
+   }
+   return static_cast<float>(sign * (1.0 + static_cast<double>(mantissa) / 128.0) * power);
+#endif
+}
+#endif // SOFIE_QUANT_CODEC_DecodeBf16
+
+#ifndef SOFIE_QUANT_CODEC_EncodeBf16
+#define SOFIE_QUANT_CODEC_EncodeBf16
+// Encodes to bfloat16 with round-to-nearest-even directly from double. Magnitudes from
+// 0x1.ffp127 (halfway past the largest finite 0x1.fep127) overflow to infinity, as the ONNX
+// Cast to BFLOAT16 does; NaN encodes to the canonical quiet NaN. An exact -0.0 encodes as +0;
+// negative values that round to zero keep their sign.
+SOFIE_QUANT_CODEC_FN std::uint16_t EncodeBf16(double value)
+{
+   if (value != value)
+      return 0x7FC0u;
+   const std::uint16_t sign = value < 0.0 ? 0x8000u : 0x0000u;
+   const double magnitude = value < 0.0 ? -value : value;
+   if (magnitude >= 0x1.ffp127)
+      return static_cast<std::uint16_t>(sign | 0x7F80u);
+   if (magnitude < 0x1p-126)
+      return static_cast<std::uint16_t>(sign | static_cast<unsigned>(RoundHalfEven(magnitude * 0x1p133)));
+   // Normal range: normalize magnitude into [1.0, 2.0) by exact powers of two, exponent in [-126, 127].
+   int exponent = 0;
+   double scaled = magnitude;
+   if (scaled >= 0x1p64) { scaled *= 0x1p-64; exponent += 64; }
+   if (scaled >= 0x1p32) { scaled *= 0x1p-32; exponent += 32; }
+   if (scaled >= 0x1p16) { scaled *= 0x1p-16; exponent += 16; }
+   if (scaled >= 0x1p8)  { scaled *= 0x1p-8;  exponent += 8;  }
+   if (scaled >= 0x1p4)  { scaled *= 0x1p-4;  exponent += 4;  }
+   if (scaled >= 0x1p2)  { scaled *= 0x1p-2;  exponent += 2;  }
+   if (scaled >= 0x1p1)  { scaled *= 0x1p-1;  exponent += 1;  }
+   if (scaled < 0x1p-63) { scaled *= 0x1p64;  exponent -= 64; }
+   if (scaled < 0x1p-31) { scaled *= 0x1p32;  exponent -= 32; }
+   if (scaled < 0x1p-15) { scaled *= 0x1p16;  exponent -= 16; }
+   if (scaled < 0x1p-7)  { scaled *= 0x1p8;   exponent -= 8;  }
+   if (scaled < 0x1p-3)  { scaled *= 0x1p4;   exponent -= 4;  }
+   if (scaled < 0x1p-1)  { scaled *= 0x1p2;   exponent -= 2;  }
+   if (scaled < 1.0)     { scaled *= 2.0;     exponent -= 1;  }
+   auto mantissa = static_cast<unsigned>(RoundHalfEven(scaled * 128.0));   // in [128, 256]
+   if (mantissa == 256u) {
+      mantissa = 128u;
+      ++exponent;
+   }
+   return static_cast<std::uint16_t>(sign | (static_cast<unsigned>(exponent + 127) << 7) | (mantissa - 128u));
+}
+#endif // SOFIE_QUANT_CODEC_EncodeBf16
+
+#ifndef SOFIE_QUANT_CODEC_EncodeBf16Scaled
+#define SOFIE_QUANT_CODEC_EncodeBf16Scaled
+// Encodes onto a scaled bf16 grid: divides in double, rounds to float (the value a float tensor
+// holds, as an fp32-accumulating bf16 kernel produces), then rounds to bf16. CUDA device code
+// uses the hardware conversion on sm_80+ (cvt.rn.bf16.f32) and exact float32 bit rounding on
+// earlier architectures; both agree with EncodeBf16 except that they keep the sign of -0.0 and
+// NaN sign/payloads.
+SOFIE_QUANT_CODEC_FN std::uint16_t EncodeBf16Scaled(double value, double scale)
+{
+   const float rounded = static_cast<float>(value / scale);
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800 && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   std::uint16_t bits;
+   asm("cvt.rn.bf16.f32 %0, %1;" : "=h"(bits) : "f"(rounded));
+   return bits;
+#elif defined(__CUDA_ARCH__) && !defined(SOFIE_QUANT_CODEC_PORTABLE)
+   unsigned raw;
+   asm("mov.b32 %0, %1;" : "=r"(raw) : "f"(rounded));
+   if ((raw & 0x7FFFFFFFu) > 0x7F800000u)
+      return static_cast<std::uint16_t>((raw >> 16) | 0x0040u);
+   const unsigned rounding = 0x7FFFu + ((raw >> 16) & 1u);
+   return static_cast<std::uint16_t>((raw + rounding) >> 16);
+#else
+   return EncodeBf16(static_cast<double>(rounded));
+#endif
+}
+#endif // SOFIE_QUANT_CODEC_EncodeBf16Scaled
+
 } // namespace QuantCodec
 } // namespace SOFIE
 
