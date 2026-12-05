@@ -94,9 +94,10 @@ used as test inputs are located in `test/input_models/`.  Models with symbolic
 ## Quantization
 
 SOFIE lowers quantized ONNX graphs to integer and low-precision float kernels. It reads
-ONNX `QuantizeLinear`/`DequantizeLinear`, QONNX `Quant` and native `FLOAT8E4M3FN` tensors,
+ONNX `QuantizeLinear`/`DequantizeLinear`, QONNX `Quant` and native `FLOAT8E4M3FN`, `FLOAT16`
+and `BFLOAT16` tensors,
 brings them to one canonical encode/decode graph, and lets per-operator handlers decide which
-tensors stay as int8 or E4M3 codes. Dense layers, convolutions, elementwise Add/Mul and table
+tensors stay as int8, E4M3, fp16 or bf16 codes. Dense layers, convolutions, elementwise Add/Mul and table
 Gathers then run on codes, with every BLAS call going through
 [sofieBLAS](https://github.com/ML4EP/sofieBLAS).
 
@@ -130,7 +131,7 @@ target_link_libraries(my_app PRIVATE SOFIE::SOFIE_parsers)   # brings in SOFIE_q
 ```
 
 `RModelParser_ONNX::Parse` installs the pipeline into code generation, so parsing a quantized
-ONNX file and calling `Generate()` or `GenerateGPU_ALPAKA()` is all that is required:
+ONNX file and calling `GenerateGPU_ALPAKA()` is all that is required:
 
 ```cpp
 SOFIE::RModelParser_ONNX parser;
@@ -163,8 +164,41 @@ cd build/test && ./TestQuantizationFromONNXForAlpakaCuda
 ```
 
 Its fixtures are the quantized models in `test/input_models/quantized/`, exported by
-`test/QuantizedModelGenerator.py`. Until the sofieBLAS `quantized-gemm` branch is merged,
-point the build at a checkout of it with `-DFETCHCONTENT_SOURCE_DIR_SOFIEBLAS=<path>`.
+`test/QuantizedModelGenerator.py`. Tests and benchmarks use `ML4EP/sofieBLAS` on `dev`.
+BF16 support depends on [sofieBLAS PR #19](https://github.com/ML4EP/sofieBLAS/pull/19).
+This PR remains a draft pending that dependency and GPU validation. Until the required
+BF16 APIs are available in `dev`, the default dependency cannot build the BF16 GPU tests.
+
+### Native BF16 models
+
+BF16 follows the FP16 workflow: load an ONNX model with `BFLOAT16` tensors or explicit
+`Cast` boundaries and call `GenerateGPU_ALPAKA()`. Graph inputs and outputs declared BF16
+are exposed as `uint16_t` bit patterns, not integer values. Existing 16-bit Alpaka buffers
+carry these codes; generated GEMMs use sofieBLAS's `Bf16Type` at the library boundary.
+
+SOFIE preserves BF16 rounding boundaries, including between layers. Compatible matrix
+products call `matmulBf16Bf16` (direct BF16 output) or `matmulBf16Fp32` (float32 accumulator
+followed by SOFIE's epilogue), including strided batches. Both accumulate in float32.
+Direct output follows the same exact-fusion guards as FP16; unsupported configurations
+retain the existing float computation surrounded by BF16 conversions. Explicit Casts
+allow FP16 and BF16 regions to coexist in one graph.
+
+This does not convert an arbitrary float32 model automatically. As for FP16, dynamic
+low-precision graph inputs and plain CPU generation are unsupported. BF16 initializer
+payloads can be raw bytes or `int32_data`; external initializer files are rejected.
+Generated weight files use the existing binary format to preserve every code bit.
+
+Host codec and parser/generation checks run without a GPU:
+
+```bash
+cmake -S . -B build -Dtesting=ON -DENABLE_ALPAKA_TESTS=OFF
+cmake --build build --target TestQuantizationCodec TestBf16Workflow
+ctest --test-dir build -R 'TestQuantizationCodec|TestBf16Workflow' --output-on-failure
+```
+
+BF16 execution and device-codec tests join the existing CUDA quantization suite. This
+branch does not add a HIP test harness; compiling or executing generated code on a GPU
+must be checked on the corresponding toolchain and hardware.
 
 ---
 

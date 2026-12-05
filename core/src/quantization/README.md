@@ -1,8 +1,8 @@
 # SOFIE quantization
 
 The quantization library (`SOFIE_quantization`) turns quantized ONNX graphs (ONNX
-`QuantizeLinear`/`DequantizeLinear`, QONNX `Quant`, and native `FLOAT8E4M3FN` / `FLOAT16`
-tensors) into code that runs on integer, float8 and fp16 codes where it can. It is one workflow: frontends bring
+`QuantizeLinear`/`DequantizeLinear`, QONNX `Quant`, and native `FLOAT8E4M3FN` / `FLOAT16` / `BFLOAT16`
+tensors) into code that runs on integer, float8, fp16 and bf16 codes where it can. It is one workflow: frontends bring
 every format to one canonical graph, per-operator handlers decide and lower, and a small pass
 manager runs them in order. Every BLAS call in the generated code goes through sofieBLAS.
 
@@ -40,7 +40,7 @@ RModelParser_ONNX::Parse
   builds parse-only Q/DQ / QONNX holders, installs QuantizationWorkflow
 
 RModel::Initialize
-  OnParsed ────── frontends ────────────── Q/DQ, QONNX, native FP8 / FP16  →  QuantEncode / QuantDecode
+  OnParsed ────── frontends ────────────── Q/DQ, QONNX, native FP8 / FP16 / BF16  →  QuantEncode / QuantDecode
                   batched MatMul operands ─ B re-laid as [.., N, K] (quantized models only)
   (operators initialize: specs resolve, constant boundaries fold to codes / floats)
   OnInitialized ─ Annotate ─────────────── every tensor gets a TensorQuantState
@@ -51,7 +51,7 @@ GenerateGPU_ALPAKA (Generate, the C++ generator, rejects quantized models here)
      Decide ──────── absorption, then form negotiation between producers and readers
      Lower ───────── handlers build or rewire operators; decliners are pinned to float
      Finalize ────── dead code; constants the lowering made obsolete; summary line
-  (RModel picks the weight file: binary when a weight holds int8 / uint8 / float8 / fp16 codes)
+  (RModel picks the weight file: binary when a weight holds int8 / uint8 / float8 / fp16 / bf16 codes)
   SupportCode ─── the summary line, and the QuantCodec functions the generated code calls,
                   copied from spec/RQuantization_Codec.hxx ahead of the model namespace
 ```
@@ -67,39 +67,43 @@ and `QuantDecode` (codes → float):
 
 - ONNX Q/DQ map one to one.
 - A QONNX `Quant` becomes `Decode(Encode(x))` through an explicit `<output>_codes` tensor.
-- A `Cast` to `FLOAT8E4M3FN` or `FLOAT16` becomes an encode and a decode on the E4M3 / fp16
-  grid with scale 1, and an FP8 / FP16 initializer read by an ordinary operator moves behind a
-  decode (`<name>_codes`). FP8 initializers read by a Q/DQ or QONNX boundary are left alone: they
-  are that boundary's codes.
-- FP16 rounds every FLOAT16 result to fp16, as ONNX specifies, with one exception below. The
-  ONNX parser keeps FLOAT16 as the tensors' type, and the operator parsers create float operators
-  for FLOAT16 inputs (a FLOAT16 case next to FLOAT, as FP8 has its own cases); a build without
-  quantization rejects graphs with FLOAT16 tensors. Before parsing it renames each FLOAT16 output `y` of a computing node to
-  `y_sofie_fp32` and adds `Cast(y_sofie_fp32 -> y, to=FLOAT16)`. Each such Cast becomes a snap
-  pair that the producing kernel absorbs into its store. Three cases get no Cast:
-  - the data movement that carries fp16 codes (Reshape, Flatten, Squeeze, Unsqueeze, Transpose),
+- A `Cast` to `FLOAT8E4M3FN`, `FLOAT16` or `BFLOAT16` becomes an encode and a decode on the
+  E4M3 / fp16 / bf16 grid with scale 1, and an FP8 / FP16 / BF16 initializer read by an ordinary
+  operator moves behind a decode (`<name>_codes`). FP8 initializers read by a Q/DQ or QONNX
+  boundary are left alone: they are that boundary's codes.
+- FP16 and BF16 round every `FLOAT16` / `BFLOAT16` result to its format, as ONNX specifies, with
+  one exception below. The ONNX parser keeps `FLOAT16` / `BFLOAT16` as the tensors' type, and the
+  operator parsers create float operators for them (cases next to `FLOAT`, as FP8 has its own
+  cases); a build without quantization rejects graphs with `FLOAT16` or `BFLOAT16` tensors. Before
+  parsing it renames each `FLOAT16` / `BFLOAT16` output `y` of a computing node to `y_sofie_fp32`
+  and adds `Cast(y_sofie_fp32 -> y, to=...)`. Each such Cast becomes a snap pair that the producing
+  kernel absorbs into its store. Three cases get no Cast:
+  - the data movement that carries 16-bit codes (Reshape, Flatten, Squeeze, Unsqueeze, Transpose),
     unless its result is a graph output;
   - the exception: a MatMul read only by an Add of a constant bias (every dim 1 but the last).
-    The parser fuses the pair into one Gemm, which rounds once, as ONNX Runtime does. Its fp16
-    GEMM epilogue then adds the bias, rounds, and applies a following Relu or Clip in one kernel.
+    The parser fuses the pair into one Gemm, which rounds once, as ONNX Runtime does. Its fp16 /
+    bf16 GEMM epilogue then adds the bias, rounds, and applies a following Relu or Clip in one
+    kernel.
 
-  FP16 accumulates in float. Q/DQ scales given as FLOAT16 are decoded.
+  FP16 and BF16 accumulate in float. Q/DQ scales given as `FLOAT16` or `BFLOAT16` are decoded.
 
 Both canonical operators generate Alpaka code, so any boundary no handler absorbs still runs
 on every Alpaka backend. Graph inputs and outputs keep the type the ONNX graph
 declares (float for QONNX models, int8 for Q/DQ graphs that start or end on codes, and the bit
-patterns of FLOAT16 / FLOAT8E4M3FN tensors as `uint16_t` / `uint8_t`). A low-precision graph
-input `x` becomes the session input `x_codes`, decoded for its readers; a low-precision graph
-output is the codes of its final Cast. A torch `model.half()` export therefore takes and returns
-fp16 bits.
+patterns of `FLOAT16` / `BFLOAT16` / `FLOAT8E4M3FN` tensors as `uint16_t` / `uint8_t`). A
+low-precision graph input `x` becomes the session input `x_codes`, decoded for its readers; a
+low-precision graph output is the codes of its final Cast. A torch `model.half()` or
+`model.bfloat16()` export therefore takes and returns 16-bit code patterns.
 
-The codec runs as portable arithmetic on the host and every backend; CUDA device code uses the
-hardware conversions instead (fp16: `cvt.f32.f16`, `cvt.rn.f16.f32`; E4M3 on compute capability
-8.9 and newer: `cvt.rn.f16x2.e4m3x2`, `cvt.rn.satfinite.e4m3x2.f32`), which give the same values.
-On an RTX 5060 Ti they are about 60x (fp16) and 49x (E4M3) faster than the portable path, which
-leaves a conversion kernel memory-bound. Define `SOFIE_QUANT_CODEC_PORTABLE` to force the
-portable path. Softmax, BasicBinary and LayerNormalization decode E4M3 and fp16 operands at their
-load, so no separate decode kernel or float copy runs in front of them.
+The codec runs as portable `constexpr` arithmetic on the host and every backend; CUDA device code
+uses fast device conversions instead (fp16: `cvt.f32.f16`, `cvt.rn.f16.f32`; bf16: `mov.b32`
+decode, `cvt.rn.bf16.f32` on compute capability 8.0+ and exact float32 bit rounding on earlier
+architectures; E4M3 on compute capability 8.9+: `cvt.rn.f16x2.e4m3x2`, `cvt.rn.satfinite.e4m3x2.f32`),
+which give the same values. On an RTX 5060 Ti the hardware paths are about 60x (fp16) and 49x
+(E4M3) faster than the portable path, which leaves a conversion kernel memory-bound. Define
+`SOFIE_QUANT_CODEC_PORTABLE` to force the portable path. Softmax, BasicBinary and
+LayerNormalization decode E4M3, fp16 and bf16 operands at their load, so no separate decode kernel
+or float copy runs in front of them.
 
 ### Grid vs. form
 
@@ -151,31 +155,31 @@ Registered handlers (`handlers/RQuantization_HandlerRegistry.cxx`):
 
 What each arithmetic family lowers:
 
-- **Dense linear** (GEMM families `Int8`, `E4M3`, `Fp16`): signed int8 per-tensor input (any zero point; a non-zero one needs a
+- **Dense linear** (GEMM families `Int8`, `E4M3`, `Fp16`, `Bf16`): signed int8 per-tensor input (any zero point; a non-zero one needs a
   constant weight for the column sums), symmetric int8 weight per tensor or per output
-  channel; or E4M3 input and weight; or fp16 input and weight (fp32 accumulation). Any K and N lower: the vendor kernels need K and N
-  aligned to 4 (K to 16 for float8, 8 for fp16 tensor cores), and sofieBLAS runs other shapes on its native kernels,
+  channel; or E4M3 input and weight; or fp16 / bf16 input and weight (fp32 accumulation). Any K and N lower: the vendor kernels need K and N
+  aligned to 4 (K to 16 for float8, 8 for fp16 / bf16 tensor cores), and sofieBLAS runs other shapes on its native kernels,
   which are far slower (the SOFIE trace notes such a layer).
   Batched MatMul with a runtime right operand needs it transposed to [N, K] first (the
   canonicalisation in `RModel` does that). Plain symmetric int8 outputs are written by one
   fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`), and
-  unscaled fp16 outputs by one `matmulFp16Fp16` call that adds the fp16 bias and Relu in
-  float and rounds once, as ONNX Runtime's Gemm does (only when that is exact: alpha 1 and a
-  bias fp16 holds unchanged); everything else runs the int32 / float accumulator through a
-  SOFIE epilogue kernel. An fp16 GEMM also adds a residual (a runtime tensor of its output's
-  shape) in its epilogue, and the parser leaves the GEMM result unrounded before it: a bias-free
-  MatMul and its Add become one Gemm with the residual as C, and a Gemm with a bias absorbs the
-  Add that follows it, which reads the residual as a side input. The fused call reads the residual
-  as C with beta 1. Bias-free, the sum is rounded once. With a bias, cuBLASLt rounds the sum with
-  the residual to half, then adds the bias and rounds again (ONNX Runtime rounds after the bias,
-  then after the residual). The fused call is taken only for plain fp16 codes outputs (alpha 1, a
-  bias fp16 holds, the residual codes on the output's grid); otherwise the epilogue kernel adds
-  bias and residual in double and rounds once, or not at all for a float output, so the same model
-  can round differently depending on the output form. One rounding is within half an fp16 step
-  of the exact result. Two roundings are not bounded by a step of the result: the first rounds at
-  the magnitude of sum + residual, and when the bias cancels most of it that error is several
-  steps of the smaller result (ONNX Runtime's order has the same weakness, with the residual
-  cancelling).
+  unscaled fp16 / bf16 outputs by one `matmulFp16Fp16` / `matmulBf16Bf16` call that adds the
+  16-bit bias and Relu in float and rounds once, as ONNX Runtime's Gemm does (only when that is
+  exact: alpha 1 and a bias the format holds unchanged); everything else runs the int32 / float
+  accumulator through a SOFIE epilogue kernel. An fp16 / bf16 GEMM also adds a residual (a runtime
+  tensor of its output's shape) in its epilogue, and the parser leaves the GEMM result unrounded
+  before it: a bias-free MatMul and its Add become one Gemm with the residual as C, and a Gemm with
+  a bias absorbs the Add that follows it, which reads the residual as a side input. The fused call
+  reads the residual as C with beta 1. Bias-free, the sum is rounded once. With a bias, cuBLASLt
+  rounds the sum with the residual to 16-bit, then adds the bias and rounds again (ONNX Runtime
+  rounds after the bias, then after the residual). The fused call is taken only for plain fp16 /
+  bf16 codes outputs (alpha 1, a bias the format holds, the residual codes on the output's grid);
+  otherwise the epilogue kernel adds bias and residual in double and rounds once, or not at all for
+  a float output, so the same model can round differently depending on the output form. One
+  rounding is within half a 16-bit step of the exact result. Two roundings are not bounded by a
+  step of the result: the first rounds at the magnitude of sum + residual, and when the bias
+  cancels most of it that error is several steps of the smaller result (ONNX Runtime's order has
+  the same weakness, with the residual cancelling).
   An int8 GEMM adds a residual the same way: the Gemm's C, or an absorbed Add of a residual that
   is computed before the GEMM runs. ONNX Runtime's QDQ models put a Q/DQ pair between the GEMM
   and the Add, and SOFIE keeps it: the epilogue kernel rounds and saturates on that pair's grid,
@@ -184,7 +188,7 @@ What each arithmetic family lowers:
   `round(alpha * acc + beta * C + offset)` in float with the residual codes as C, beta = sR / sY,
   and the residual's zero point in the offset (-sR * zR / sY). An exact tie of that float sum may
   then round either way.
-- **Conv**: signed int8, E4M3 or fp16 input and weight. im2col into code columns plus a
+- **Conv**: signed int8, E4M3, fp16 or bf16 input and weight. im2col into code columns plus a
   strided-batched sofieBLAS matmul when the weight is symmetric, the conv is not depthwise and
   the column buffer stays under 256 MiB; a direct SOFIE kernel otherwise. The choice is made at
   code generation. The window is padded to the vendor alignment so the fast kernels stay usable.
@@ -203,6 +207,21 @@ each step to the type of the tensor it replaces, so the results are bit-identica
 kernels. Per-channel boundaries keep their own kernel (the fused kernel has no channel index).
 
 ## Extending
+
+### BF16 alongside FP16
+
+Native BF16 uses `EQuantEncoding::BF16`, `MakeBFloat16QuantSpec` and the shared
+16-bit storage/weight path. `EncodeBf16(double)` rounds directly to BF16 using portable
+`constexpr` arithmetic; `EncodeBf16Scaled(value, scale)` divides in double, rounds through
+float32 and then encodes BF16 with nearest-even rounding. CUDA uses `mov.b32` for `DecodeBf16`,
+`cvt.rn.bf16.f32` for `EncodeBf16Scaled` on sm_80+, and exact float32 bit rounding on earlier
+CUDA targets; host and `SOFIE_QUANT_CODEC_PORTABLE` use the portable codec.
+
+The parser's result-rounding pass takes an explicit tensor type and handles FP16
+and BF16 independently. The native frontend creates the same Encode/Decode boundaries
+for both. The BF16 GEMM family reuses the existing handlers and exact-output fusion
+guards, calling the BF16 entry points of sofieBLAS PR #19. It adds no CPU integration.
+See the top-level README for supported payloads, test commands and limitations.
 
 **A new operator.** Write a handler (or reuse a generic one) and register it in
 `RQuantization_HandlerRegistry.cxx`. If it lowers to a new operator, put that under
@@ -247,7 +266,7 @@ spelling.
 
 ## sofieBLAS
 
-The generated code needs a sofieBLAS with the quantized entry points (int8, fp8, fp16), the
+The generated code needs a sofieBLAS with the quantized entry points (int8, fp8, fp16, bf16), the
 `BlasOptions{.quantization = true}` opt-in and the native fallback backend. On the GPU each
 quantized call runs the vendor kernel, a vendor multiply plus a native epilogue, or fully native
 kernels, chosen when the backend is constructed (`blas.capabilities()` reports the choice). What
@@ -276,10 +295,10 @@ E4M3FN.
   rewires) and registers aliases, so a second `Generate` call sees a rewritten graph.
 - Per-channel axis default: an absent ONNX `axis` is treated as "last dimension", not the ONNX
   default of 1.
-- Only FLOAT8E4M3FN and FLOAT16 have a codec among the low-precision floats; FLOAT8E5M2
-  boundaries and BFLOAT16 are rejected. Low-precision graph inputs with a dynamic shape are
+- FLOAT8E4M3FN, FLOAT16 and BFLOAT16 have codecs; FLOAT8E5M2 boundaries are rejected.
+  Low-precision graph inputs with a dynamic shape are
   rejected.
-- The portable codec encodes an exact `-0.0` as `+0`; the CUDA hardware conversions keep the sign.
+- The portable codec encodes an exact `-0.0` as `+0`; the CUDA device conversions keep the sign.
 - Per-channel boundaries left as kernels support up to 256 channels (kernel parameter size).
 - Quantization is supported by the Alpaka generator only (`RModel::GenerateGPU_ALPAKA`). The plain
   C++ generator (`RModel::Generate`) refuses a quantized model with an error instead of emitting

@@ -75,6 +75,27 @@ TEST(Bf16Workflow, GeneratesDirectAndAccumulatorGemm)
    EXPECT_EQ(scaled.find("blas.matmulBf16Bf16("), std::string::npos);
 }
 
+TEST(Bf16Workflow, GeneratesResidualGemmEpilogue)
+{
+   auto proto = Load("BF16_Chain");
+   auto *graph = proto.mutable_graph();
+   while (graph->node_size() > 1)
+      graph->mutable_node()->RemoveLast();
+   auto *add = graph->add_node();
+   add->set_op_type("Add");
+   add->set_name("residual_add");
+   add->add_input("h");
+   add->add_input("x");
+   add->add_output("y");
+   auto model = ParseModified(proto);
+   model.GenerateGPU_ALPAKA(SOFIE::Options::kNoWeightFile);
+   const auto code = model.ReturnGenerated();
+   EXPECT_NE(code.find("blas.matmulBf16Bf16("), std::string::npos);
+   EXPECT_NE(code.find("1.0f, "), std::string::npos);
+   EXPECT_NE(code.find("deviceBuf_x_codes"), std::string::npos);
+   EXPECT_EQ(code.find("QuantizedElementwise"), std::string::npos);
+}
+
 TEST(Bf16Workflow, GeneratesCastsBatchesMovementAndNativeChain)
 {
    const auto cast = Generate("BF16_CastRoundTrip");
@@ -114,7 +135,8 @@ TEST(Bf16Workflow, GeneratesConvElementwiseGatherAndNormalizations)
    EXPECT_NE(depthwise.find("EncodeBf16Scaled("), std::string::npos);
    for (const char *name : {"BF16_NativeElementwiseAdd", "BF16_NativeElementwiseMul"}) {
       const auto code = Generate(name);
-      EXPECT_NE(code.find("QuantizedElementwise"), std::string::npos) << name;
+      EXPECT_NE(code.find("FusedEltwiseKernel"), std::string::npos) << name;
+      EXPECT_NE(code.find("deviceBuf_cb_codes"), std::string::npos) << name;
       EXPECT_NE(code.find("DecodeBf16("), std::string::npos) << name;
       EXPECT_NE(code.find("EncodeBf16Scaled("), std::string::npos) << name;
    }
@@ -150,6 +172,23 @@ TEST(Bf16Workflow, ReadsRawAndInt32InitializersWithoutChangingBits)
    SOFIE::RModelParser_ONNX parser;
    auto rawModel = parser.Parse(Fixture("BF16_Gemm_Bias"));
    EXPECT_EQ(rawModel.GetTensorData<std::uint16_t>("w"), expected);
+}
+
+TEST(Bf16Workflow, SharedCrossFormatReadersKeepFloatFallback)
+{
+   auto proto = Load("BF16_MixedFormats");
+   for (auto &node : *proto.mutable_graph()->mutable_node()) {
+      if (node.op_type() == "Cast" && node.output(0) == "xb")
+         node.set_input(0, "xh");
+      if (node.op_type() == "Cast" && node.output(0) == "back")
+         node.set_input(0, "xb");
+   }
+   auto model = ParseModified(proto);
+   model.GenerateGPU_ALPAKA(SOFIE::Options::kNoWeightFile);
+   const auto code = model.ReturnGenerated();
+   EXPECT_NE(code.find("blas.matmul("), std::string::npos);
+   EXPECT_NE(code.find("DecodeBf16("), std::string::npos);
+   EXPECT_EQ(code.find("blas.matmulBf16"), std::string::npos);
 }
 
 TEST(Bf16Workflow, RejectsMalformedExternalAndMixedOperands)
@@ -198,8 +237,10 @@ TEST(Bf16Workflow, BinaryWeightsPreserveAllBits)
 TEST(Bf16Workflow, GeneratesExistingFp16FixtureCorpus)
 {
    for (const char *name : {"FP16_CastRoundTrip", "FP16_MatMul_Add", "FP16_BatchedMatMul", "FP16_Conv",
-                             "FP16_DepthwiseConv", "FP16_NativeElementwiseAdd", "FP16_NativeElementwiseMul",
-                             "FP16_GatherTable", "FP16_MovementCarrier", "FP16_LayerNorm", "FP16_Softmax", "FP16_HalfMLP"})
+                             "FP16_DepthwiseConv", "FP16_NativeElementwiseAdd", "FP16_NativeElementwiseSub",
+                             "FP16_NativeElementwiseMul", "FP16_NativeElementwiseDiv", "FP16_GatherTable",
+                             "FP16_MovementCarrier", "FP16_LayerNorm", "FP16_Softmax", "FP16_HalfMLP",
+                             "FP16_Residual", "FP16_Gelu"})
       EXPECT_FALSE(Generate(name).empty()) << name;
 }
 #else
