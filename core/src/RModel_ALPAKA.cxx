@@ -26,6 +26,7 @@ static constexpr std::size_t kPoolAlignBytes = 256;
 
 static std::string GetBufType(ETensorType t) {
    switch (t) {
+      case ETensorType::FLOAT16: return "BufH1D";
       case ETensorType::FLOAT:  return "BufF1D";
       case ETensorType::DOUBLE: return "BufD1D";
       case ETensorType::INT32:  return "BufI321D";
@@ -40,6 +41,7 @@ static std::string GetBufType(ETensorType t) {
 
 static std::string GetViewConstType(ETensorType t) {
    switch (t) {
+      case ETensorType::FLOAT16: return "ViewConstH1D";
       case ETensorType::FLOAT:  return "ViewConstF1D";
       case ETensorType::DOUBLE: return "ViewConstD1D";
       case ETensorType::INT32:  return "ViewConstI321D";
@@ -60,6 +62,7 @@ static std::string AllocBufLine(const std::string &name, ETensorType t, const st
 
 static std::string GetViewType(ETensorType t) {
    switch (t) {
+      case ETensorType::FLOAT16: return "ViewH1D";
       case ETensorType::FLOAT:  return "ViewF1D";
       case ETensorType::DOUBLE: return "ViewD1D";
       case ETensorType::INT32:  return "ViewI321D";
@@ -145,8 +148,16 @@ void RModel::GenerateInitializedTensorInfo_GPU_ALPAKA() {
    }
 
    for (auto &i : fInitializedTensors) {
-      if (!fUseWeightFile || i.second.IsConstantTensor()) {
-         if (i.second.type() == ETensorType::FLOAT)
+      if (!fUseWeightFile || i.second.IsConstantTensor() || i.second.type() == ETensorType::FLOAT16) {
+         if (i.second.type() == ETensorType::FLOAT16) {
+            fGC += "std::vector<SOFIE::Float16> tensor_" + i.first + " = {";
+            const auto length = ConvertShapeToLength(i.second.shape());
+            for (std::size_t index = 0; index < length; ++index) {
+               if (index) fGC += ", ";
+               fGC += "SOFIE::Float16::FromBits(" + std::to_string(i.second.data<Float16>()[index].bits) + ")";
+            }
+            fGC += "};\n";
+         } else if (i.second.type() == ETensorType::FLOAT)
             fGC += GenerateConstantTensorCode<float>(i);
          else if (i.second.type() == ETensorType::INT64)
             fGC += GenerateConstantTensorCode<int64_t>(i);
@@ -194,7 +205,7 @@ void RModel::GenerateTemporaryInitializedTensorContainers_GPU_ALPAKA()
       fGC += "// temporary initialized tensors for loading weights\n";
 
    for (auto &i : fInitializedTensors) {
-      if (fUseWeightFile && !i.second.IsConstantTensor()) {
+      if (fUseWeightFile && !i.second.IsConstantTensor() && i.second.type() != ETensorType::FLOAT16) {
          // case of tensors which are read from a file
          size_t length = ConvertShapeToLength(i.second.shape());
          fGC += "std::vector<" + ConvertOutputTypeToString(i.second.type()) + "> tensor_" + i.first + "(" +
@@ -339,7 +350,7 @@ void RModel::GenerateDynamicTensorInfo_GPU_ALPAKA() {
             isConst = true;
             constBytes = alignUp(ConvertShapeToLength(statIt->second.shape) * typeSize, kPoolAlign);
          } else {
-            continue;
+            throw std::logic_error("SOFIE workspace tensor is missing: " + tname);
          }
 
          std::string sizeExpr = "(" + lengthExpr + ") * " + std::to_string(typeSize);
@@ -351,6 +362,17 @@ void RModel::GenerateDynamicTensorInfo_GPU_ALPAKA() {
          size_t lastUse = producer;
          auto fIt = fIntermediateTensorFrequencyLookup.find(tname);
          if (fIt != fIntermediateTensorFrequencyLookup.end()) lastUse = fIt->second;
+         for (size_t opIndex = 0; opIndex < fOperators.size(); ++opIndex) {
+            for (const auto &input : fOperators[opIndex]->GetOpInputTensors()) {
+               if (ResolveAliasTensor(std::string(input)) == tname)
+                  lastUse = std::max(lastUse, opIndex);
+            }
+         }
+         if (std::any_of(fOutputTensorNames.begin(), fOutputTensorNames.end(), [&](const std::string &output) {
+                return ResolveAliasTensor(output) == tname;
+             }) || producerMap.count(tname) == 0) {
+            lastUse = fOperators.size();
+         }
 
          entries.push_back({tname, type, sizeExpr, lengthExpr, producer, lastUse, isConst, constBytes});
          Utils::TraceGeneration(*this, "pooled tensor " + tname + ": (" + sizeExpr + ") bytes, alive from operator " + std::to_string(producer) +
@@ -497,6 +519,21 @@ void RModel::GenerateDynamicTensorInfo_GPU_ALPAKA() {
             out << "std::size_t poolTotalBytes = kConstPoolBytes;\n";
          }
 
+         if (fExternalWorkspace) {
+            // the application binds the workspace with SetWorkspace(): only the offsets and lengths are planned here
+            out << "\n" << "// The workspace is supplied by the application through SetWorkspace\n";
+            out << "fUnifiedPoolSize = poolTotalBytes;\n\n";
+            for (size_t i = 0; i < constIdx.size(); ++i) {
+               auto &e = entries[constIdx[i]];
+               out << "fWorkspaceOffsets[" << constIdx[i] << "] = " << constOffsets[i] << ";\n";
+               out << "fWorkspaceLengths[" << constIdx[i] << "] = " << e.lengthExpr << ";\n";
+            }
+            for (size_t i = 0; i < runtimeIdx.size(); ++i) {
+               auto &e = entries[runtimeIdx[i]];
+               out << "fWorkspaceOffsets[" << runtimeIdx[i] << "] = kConstPoolBytes + runtimePoolResult.offsets[" << i << "];\n";
+               out << "fWorkspaceLengths[" << runtimeIdx[i] << "] = " << e.lengthExpr << ";\n";
+            }
+         } else {
          out << "\n" << "// Allocate unified pool buffer\n";
          out << "if (poolTotalBytes > 0)\n";
          out << "fUnifiedPool = alpaka::allocBuf<uint8_t, Idx>(devAcc, Ext1D::all(Idx{poolTotalBytes}));\n";
@@ -536,6 +573,7 @@ void RModel::GenerateDynamicTensorInfo_GPU_ALPAKA() {
             }
          }
 
+         }
          out << "}\n";
       }
    }
@@ -656,10 +694,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
    }
 
    auto IsPooledIntermediate = [this](const std::string &name) -> bool {
-      return fIntermediateTensorInfos.count(name) > 0 &&
-             fInitializedTensors.count(name) == 0 &&
-             fDynamicTensorInfos.count(name) == 0 &&
-             fFusion.internal.count(name) == 0;
+      return std::find(fUnifiedPoolTensorNames.begin(), fUnifiedPoolTensorNames.end(), name) != fUnifiedPoolTensorNames.end();
    };
 
    auto GetOutputReturnType = [&](const std::string &name) -> std::string {
@@ -669,6 +704,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
       const bool inArena = std::any_of(fDeviceRegions.begin(), fDeviceRegions.end(),
                                        [&](const DeviceRegion &r) { return r.name == storageName; });
       if (IsPooledIntermediate(storageName) || inArena) {
+         if (type == ETensorType::FLOAT16) return "ViewH1D";
          if (type == ETensorType::FLOAT)  return "ViewF1D";
          if (type == ETensorType::DOUBLE) return "ViewD1D";
          if (type == ETensorType::INT32)  return "ViewI321D";
@@ -676,6 +712,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
          if (type == ETensorType::BOOL)   return "ViewUI81D";
       }
 
+      if (type == ETensorType::FLOAT16) return "BufH1D";
       if (type == ETensorType::FLOAT)  return "BufF1D";
       if (type == ETensorType::DOUBLE) return "BufD1D";
       if (type == ETensorType::INT32)  return "BufI321D";
@@ -742,6 +779,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
    fGC += "void _infer_impl(";
    fGC += GenerateImplSignature_GPU_ALPAKA();
    fGC += "){\n";
+   fGC += "if (GetWorkspaceSize() && !fWorkspaceBound) throw std::runtime_error(\"SOFIE workspace is not bound\");\n";
    // device buffers were sized in the ctor from its shape params; refuse larger ones
    // (same check and message as the CPU session)
    ForEachInferArg_GPU_ALPAKA(
@@ -811,8 +849,14 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
    for (auto &p : dynParamNames)
       spanDynDecl += ", size_t " + p;
 
+   const bool homogeneousInputs = !fInputTensorNames.empty() && std::all_of(
+      fInputTensorNames.begin(), fInputTensorNames.end(), [&](const std::string &name) {
+         return GetTensorType(name) == GetTensorType(fInputTensorNames.front());
+      });
+   if (homogeneousInputs && sameOutputTypes) {
    fGC += "// run the model on views of the input tensors, copy the results into the output views and wait for completion\n";
-   fGC += "void infer(std::span<ViewConstF1D const> inputs, std::span<ViewF1D> outputs" + spanDynDecl + "){\n";
+   fGC += "void infer(std::span<" + GetViewConstType(GetTensorType(fInputTensorNames.front())) +
+          " const> inputs, std::span<" + GetViewType(eFirstOutputType) + "> outputs" + spanDynDecl + "){\n";
 
    {
       // each symbol goes just before the first input whose shape introduces it
@@ -838,6 +882,8 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
    fGC += "alpaka::wait(queue);\n";
    fGC += "}\n\n";
 
+
+   }
 
    std::string returnType;
 
@@ -1017,6 +1063,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
    };
 
    bool OpNeedsBlas = false;
+   bool OpNeedsNativeBlas = false;
 
    for (auto &op : fOperators)
       AlpakaOp(*op).SetCustomMemory(fCustomMemory);
@@ -1040,7 +1087,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
 
    fGC += "\n//--- ALPAKA Kernels\n";
    for (size_t id = 0; id < fOperators.size(); id++) {
-      if(fOperators[id]->GetKind() == OperatorKind::GEMM || fOperators[id]->GetKind() == OperatorKind::CONV) {
+      if (fOperators[id]->UsesNativeBlas()) {
+         OpNeedsNativeBlas = true;
+      } else if(fOperators[id]->GetKind() == OperatorKind::GEMM || fOperators[id]->GetKind() == OperatorKind::CONV) {
          OpNeedsBlas = true;
       }
 
@@ -1100,6 +1149,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
     fGC += "using DevAcc = alpaka::Dev<Acc>;\n\n";
     fGC += "using QueueProperty = alpaka::NonBlocking;\n";
     fGC += "using QueueAcc = alpaka::Queue<Acc, QueueProperty>;\n\n";
+    fGC += "using BufH1D = alpaka::Buf<Acc, SOFIE::Float16, Dim, Idx>;\n";
+    fGC += "using ViewH1D = alpaka::ViewPlainPtr<DevAcc, SOFIE::Float16, Dim, Idx>;\n";
+    fGC += "using ViewConstH1D = alpaka::ViewPlainPtr<DevAcc, const SOFIE::Float16, Dim, Idx>;\n";
     fGC += "// owning device buffer types\n";
     fGC += "using BufF1D = alpaka::Buf<Acc, float, Dim, Idx>;\n";
     fGC += "using BufD1D = alpaka::Buf<Acc, double, Dim, Idx>;\n";
@@ -1139,6 +1191,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          fGC += "\n\n// BLAS declarations\n";
          fGC += "sofieBLAS<tagAcc> blas{queue};\n";
     }
+
+   if (OpNeedsNativeBlas)
+      fGC += "SOFIE::NativeBlas<QueueAcc> nativeBlas{queue};\n";
 
    /// Allocate memory efficiently
    GenerateInitializedTensorInfo_GPU_ALPAKA();
@@ -1188,7 +1243,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          if (persistentTensors.count(i.first)) continue;
 
          bool isOpOutput = opOutputTensors.count(i.first) > 0;
-         if (isOpOutput) {
+         if (isOpOutput || fExternalWorkspace) {
             // Poolable static intermediate → null view, assigned from pool in constructor
             tensorDecls += DeclareViewLine(i.first, i.second.type);
             unifiedPoolTensors.push_back(i.first);
@@ -1202,7 +1257,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       // 2. Dynamic intermediates
       for (auto &i : fDynamicTensorInfos) {
          if (fFusion.internal.count(i.first)) continue;
-
+         if (IsAliasTensor(i.first) || persistentTensors.count(i.first)) continue;
          bool runtimeShape = false;
          for (const auto &dim : i.second.shape) {
             if (dim.isParam && !AllShapeExprTokensKnown(dim.param, fShapeParams)) {
@@ -1211,13 +1266,15 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             }
          }
          bool isOutput = outputSet.count(i.first) > 0;
+         if (fExternalWorkspace && runtimeShape)
+            throw std::runtime_error("SOFIE external workspace requires shapes known at session construction: " + i.first);
          if (fCustomMemory && isOutput && !runtimeShape) {
             tensorDecls += DeclareDeviceTensor_GPU_ALPAKA(i.first, i.second.type, ConvertDimShapeToLength(i.second.shape));
             fArenaDynamicOutputs.insert(i.first);
          } else if (fCustomMemory && runtimeShape && outputCapacities.count(i.first)) {
             tensorDecls += DeclareDeviceTensor_GPU_ALPAKA(i.first, i.second.type, outputCapacities[i.first]);
             fArenaDynamicOutputs.insert(i.first);
-         } else if (runtimeShape || isOutput) {
+         } else if (runtimeShape || (isOutput && !fExternalWorkspace)) {
             tensorDecls += AllocBufLine(i.first, i.second.type, "1");
          } else {
             tensorDecls += DeclareViewLine(i.first, i.second.type);
@@ -1269,6 +1326,21 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       fGC += "double GetFragmentation() const { return fPoolTotalFreeMemory == 0 ? 0.0 : 1.0 - static_cast<double>(fPoolLargestFreeBlock) / static_cast<double>(fPoolTotalFreeMemory); }\n";
 
       fUnifiedPoolTensorNames = std::move(unifiedPoolTensors);
+      fGC += "bool fWorkspaceBound = false;\n";
+      fGC += "std::vector<std::size_t> fWorkspaceOffsets = std::vector<std::size_t>(" + std::to_string(fUnifiedPoolTensorNames.size()) + ");\n";
+      fGC += "std::vector<std::size_t> fWorkspaceLengths = std::vector<std::size_t>(" + std::to_string(fUnifiedPoolTensorNames.size()) + ");\n";
+      fGC += "std::size_t GetWorkspaceSize() const { return fUnifiedPoolSize; }\n";
+      fGC += "void SetWorkspace(void* memory, std::size_t bytes) {\n";
+      fGC += "if (bytes < fUnifiedPoolSize || (fUnifiedPoolSize && !memory) || reinterpret_cast<std::uintptr_t>(memory) % 256) throw std::invalid_argument(\"SOFIE workspace must be sufficiently large and 256-byte aligned\");\n";
+      fGC += "auto* poolBase = static_cast<uint8_t*>(memory);\n";
+      for (size_t index = 0; index < fUnifiedPoolTensorNames.size(); ++index) {
+         const auto &name = fUnifiedPoolTensorNames[index];
+         const auto type = GetTensorType(name);
+         const auto slot = std::to_string(index);
+         fGC += "deviceBuf_" + name + " = " + GetViewType(type) + "{reinterpret_cast<" + ConvertOutputTypeToString(type) +
+                "*>(poolBase ? poolBase + fWorkspaceOffsets[" + slot + "] : nullptr), devAcc, Ext1D::all(Idx{fWorkspaceLengths[" + slot + "]})};\n";
+      }
+      fGC += "fWorkspaceBound = true;\n}\n";
    }
 
    GenerateOperatorDeclarations();
@@ -1331,7 +1403,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             Utils::TraceGeneration(*this, opLabel + ": " + (initCode.empty() ? std::string("no init code") : "init code of " + std::to_string(initCode.size()) + " characters"));
             if (!initCode.empty())
                fGC += Utils::DebugLogCode(*this, Utils::DebugLiteral("initializing " + opLabel)) + initCode;
-            if (fOperators[id]->GetKind() == OperatorKind::GEMM || fOperators[id]->GetKind() == OperatorKind::CONV) {
+            if (!fOperators[id]->UsesNativeBlas() && (fOperators[id]->GetKind() == OperatorKind::GEMM || fOperators[id]->GetKind() == OperatorKind::CONV)) {
                for (auto &blasCfg : AlpakaOp(*fOperators[id]).GetBlasConfigs()) {
                   if (!blasCfg.empty()) {
                      fGC += Utils::DebugLogCode(*this, Utils::DebugLiteral("adding the BLAS configuration of " + opLabel));
@@ -1439,6 +1511,8 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          auto initList = [&](std::vector<std::string> members) {
             if (OpNeedsBlas)
                members.push_back("blas(queue)");
+            if (OpNeedsNativeBlas)
+               members.push_back("nativeBlas(queue)");
             if (!memInit.empty())
                members.push_back(memInit);
             std::string list;
@@ -1618,6 +1692,8 @@ void RModel::GenerateGPU_ALPAKA(std::underlying_type_t<Options> options, int bat
       throw std::runtime_error(
           "sofie: RModel::Generate: cannot use a separate weight file without generating a Session class");
    }
+   if (fExternalWorkspace && !fUseSession)
+      throw std::invalid_argument("SOFIE external workspace requires a generated session");
 
    if (static_cast<std::underlying_type_t<Options>>(Options::kGNN) & options ||
        static_cast<std::underlying_type_t<Options>>(Options::kGNNComponent) & options)
