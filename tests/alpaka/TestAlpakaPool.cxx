@@ -16,6 +16,8 @@
 #include "models/onnx/references/GlobalAvgPool2d.ref.hxx"
 #include "DynamicMaxPool_FromONNX_GPU_ALPAKA.hxx"
 #include "DynamicPad_FromONNX_GPU_ALPAKA.hxx"
+#include "PadWithAxes_FromONNX_GPU_ALPAKA.hxx"
+#include "PadNegative_FromONNX_GPU_ALPAKA.hxx"
 
 TEST_F(SofieAlpakaTest, DynamicMaxPool)
 {
@@ -101,6 +103,46 @@ TEST_F(SofieAlpakaTest, DynamicPad)
                         << "N=" << N << " P=" << P << " n=" << n << " c=" << c << " p=" << p;
                 }
     }
+}
+
+TEST_F(SofieAlpakaTest, PadWithAxes)
+{
+    constexpr float TOLERANCE = DEFAULT_TOLERANCE;
+    std::vector<float> input = {1, 2, 3, 4};
+    std::vector<float> expected = {-1, 1, 2, -1, 3, 4, -1, -1, -1};
+
+    auto input_d = makeDeviceBuf<float>(host, device, queue, input.data(), input.size());
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{expected.size()}));
+    {
+        SOFIE_PadWithAxes::Session<TestTag> session("PadWithAxes_FromONNX_GPU_ALPAKA.dat");
+        auto result = session.infer(input_d);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+
+    float* res = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        EXPECT_LE(std::abs(res[i] - expected[i]), TOLERANCE) << "i=" << i;
+}
+
+TEST_F(SofieAlpakaTest, PadNegative)
+{
+    constexpr float TOLERANCE = DEFAULT_TOLERANCE;
+    std::vector<float> input = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    std::vector<float> expected = {9, 5, 6, 9, 9, 10};
+
+    auto input_d = makeDeviceBuf<float>(host, device, queue, input.data(), input.size());
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{expected.size()}));
+    {
+        SOFIE_PadNegative::Session<TestTag> session("PadNegative_FromONNX_GPU_ALPAKA.dat");
+        auto result = session.infer(input_d);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+
+    float* res = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+    for (std::size_t i = 0; i < expected.size(); ++i)
+        EXPECT_LE(std::abs(res[i] - expected[i]), TOLERANCE) << "i=" << i;
 }
 
 TEST_F(SofieAlpakaTest, MaxPool2d)

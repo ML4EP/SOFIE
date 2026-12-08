@@ -3882,6 +3882,80 @@ def make_Pad():
     return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
 
 
+def make_PadWithAxes():
+    nodes = [
+        helper.make_node(
+            'Constant',
+            [],
+            ['pad_values'],
+            value=_tensor('pad_tensor', INT64, [4], [1, 0, 0, 1]),
+        ),
+        helper.make_node(
+            'Constant',
+            [],
+            ['const_val'],
+            value=_tensor('const_val_tensor', FLOAT, [], [-1.0]),
+        ),
+        helper.make_node(
+            'Constant',
+            [],
+            ['axes'],
+            value=_tensor('axes_tensor', INT64, [2], [-1, 2]),
+        ),
+        helper.make_node(
+            'Pad',
+            ['input', 'pad_values', 'const_val', 'axes'],
+            ['output'],
+            mode='constant',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'PadWithAxesGraph',
+        inputs=[
+            _vi('input', FLOAT, [1, 1, 2, 2]),
+        ],
+        outputs=[
+            _vi('output', FLOAT, [1, 1, 3, 3]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
+
+
+def make_PadNegative():
+    nodes = [
+        helper.make_node(
+            'Constant',
+            [],
+            ['pad_values'],
+            value=_tensor('pad_tensor', INT64, [4], [-1, 1, 0, -2]),
+        ),
+        helper.make_node(
+            'Constant',
+            [],
+            ['const_val'],
+            value=_tensor('const_val_tensor', FLOAT, [], [9.0]),
+        ),
+        helper.make_node(
+            'Pad',
+            ['input', 'pad_values', 'const_val'],
+            ['output'],
+            mode='constant',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'PadNegativeGraph',
+        inputs=[
+            _vi('input', FLOAT, [3, 4]),
+        ],
+        outputs=[
+            _vi('output', FLOAT, [2, 3]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
+
+
 def make_Pow():
     nodes = [
         helper.make_node('Pow', ['onnx::Pow_0', 'onnx::Pow_1'], ['2'], name='Pow_0'),
@@ -6027,6 +6101,8 @@ MODELS = {
     "NonZeroTwice": make_NonZeroTwice,
     "NotIsNaN": make_NotIsNaN,
     "Pad": make_Pad,
+    "PadNegative": make_PadNegative,
+    "PadWithAxes": make_PadWithAxes,
     "Pow": make_Pow,
     "Pow_broadcast": make_Pow_broadcast,
     "RNNBatchwise": make_RNNBatchwise,
