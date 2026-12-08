@@ -5,6 +5,7 @@
 #include "SOFIE/operators/ROperator_ALPAKA.hxx"
 #include "SOFIE/RModel.hxx"
 
+#include <algorithm>
 #include <sstream>
 
 namespace SOFIE{
@@ -66,8 +67,10 @@ public:
 
       // get pads data
       int64_t * padsData = nullptr;
+      size_t padsLength = 0;
       if (model.IsInitializedTensor(fNP)) {
          padsData = static_cast<int64_t*>(model.GetInitializedTensorData(fNP).get());
+         padsLength = ConvertShapeToLength(model.GetTensorShape(fNP));
       } else {
          throw std::runtime_error("SOFIE Pad Op supports now only initialized Pads data");
       }
@@ -85,7 +88,9 @@ public:
       if (!fNAX.empty()) {
          if (model.IsInitializedTensor(fNAX)) {
             auto shape = model.GetTensorShape(fNAX);
-            // it should be a 1D tensor
+            if (shape.size() != 1) {
+               throw std::runtime_error("SOFIE Pad Op: Axes tensor must be 1D");
+            }
             size_t nax = shape[0];
             // switch types
             if (model.GetTensorType(fNAX) == ETensorType::INT64) {
@@ -96,44 +101,58 @@ public:
                axes.resize(nax);
                for (size_t i = 0; i < nax; i++)
                   axes[i] = data[i];
-            }  else {
+            } else {
                throw std::runtime_error("SOFIE Pad Op invalid input Axes type");
             }
          } else {
             throw std::runtime_error("SOFIE Pad Op supports now only initialized Axes data");
          }
+      } else {
+         axes.resize(fInputShape.size());
+         for (size_t i = 0; i < fInputShape.size(); i++) {
+            axes[i] = static_cast<int64_t>(i);
+         }
       }
 
+      const size_t rank = fInputShape.size();
+      const size_t axesSize = axes.size();
+      if (padsLength != 2 * axesSize) {
+         throw std::runtime_error("SOFIE Pad Op : Pads tensor length (" + std::to_string(padsLength) +
+                                  ") does not match 2 * axes length (" + std::to_string(2 * axesSize) + ")");
+      }
 
       fOutputShape = fInputShape;
-      size_t axesSize = axes.size();
-      if (axesSize == 0) {
-         for (size_t i = 0; i < fInputShape.size(); i++) {
-            axes.push_back(i);
+      fPads.assign(rank, {0, 0});
+      std::vector<bool> seenAxis(rank, false);
+      for (size_t j = 0; j < axesSize; j++) {
+         int64_t ax = axes[j];
+         if (ax < 0)
+            ax += static_cast<int64_t>(rank);
+         if (ax < 0 || static_cast<size_t>(ax) >= rank) {
+            throw std::runtime_error("SOFIE Pad Op : axis " + std::to_string(axes[j]) +
+                                     " out of range for input rank " + std::to_string(rank));
          }
-         axesSize = fInputShape.size();
-      }
-      fPads.resize(fInputShape.size());
-      for (size_t i = 0; i < fInputShape.size(); i++) {
-         if (axes[i] < 0) axes[i] += fInputShape.size();
-         if (axes[i] == int64_t(i)) {
-            fPads[i].first = padsData[i];
-            fPads[i].second = padsData[axesSize + i];
-            int64_t padSum = fPads[i].first + fPads[i].second;
-            if (!fInputShape[i].isParam) {
-               int64_t outDim = static_cast<int64_t>(fInputShape[i].dim) + padSum;
-               if (outDim < 0)
-                  throw std::runtime_error("SOFIE Pad Op : invalid Pads values");
-               fOutputShape[i] = Dim{static_cast<size_t>(outDim)};
-            } else if (padSum != 0) {
-               // dynamic dimension: build a symbolic expression for the padded size
-               std::string expr = "(" + fInputShape[i].param + (padSum >= 0 ? " + " : " - ")
-                                 + std::to_string(std::abs(padSum)) + ")";
-               fOutputShape[i] = Dim{expr, size_t(-1)};
-               fHasDynamicPaddedAxis = true;
-            }
-            // else: dynamic dimension with no padding on this axis, output dim == input dim
+         const size_t axisIdx = static_cast<size_t>(ax);
+         if (seenAxis[axisIdx]) {
+            throw std::runtime_error("SOFIE Pad Op : duplicate axis " + std::to_string(axisIdx));
          }
+         seenAxis[axisIdx] = true;
+         fPads[axisIdx].first = padsData[j];
+         fPads[axisIdx].second = padsData[axesSize + j];
+         int64_t padSum = fPads[axisIdx].first + fPads[axisIdx].second;
+         if (!fInputShape[axisIdx].isParam) {
+            int64_t outDim = static_cast<int64_t>(fInputShape[axisIdx].dim) + padSum;
+            if (outDim < 0)
+               throw std::runtime_error("SOFIE Pad Op : invalid Pads values");
+            fOutputShape[axisIdx] = Dim{static_cast<size_t>(outDim)};
+         } else if (padSum != 0) {
+            // dynamic dimension: build a symbolic expression for the padded size
+            std::string expr = "(" + fInputShape[axisIdx].param + (padSum >= 0 ? " + " : " - ")
+                              + std::to_string(std::abs(padSum)) + ")";
+            fOutputShape[axisIdx] = Dim{expr, size_t(-1)};
+            fHasDynamicPaddedAxis = true;
+         }
+         // else: dynamic dimension with no padding on this axis, output dim == input dim
       }
 
       fType = ConvertTypeToString(model.GetTensorType(fNX));
@@ -171,37 +190,63 @@ public:
       }
       // fill first output tensor with the constant values
       std::string length = ConvertDimShapeToLength(fOutputShape);
-      int dims = fOutputShape.size();
-      out << "std::fill(tensor_" << fNY << ", tensor_" << fNY << " + " << length << ","
+      int dims = static_cast<int>(fOutputShape.size());
+      out << "std::fill(tensor_" << fNY << ", tensor_" << fNY << " + " << length << ", "
           << fConstantValue << ");\n";
 
-      // copy now data from input tensor in output ones
+      // Compute valid input index bounds [start[i], end[i]) per dimension so both
+      // positive padding and negative padding (cropping) stay strictly in bounds.
+      std::vector<std::string> startExpr(dims), endExpr(dims);
+      bool emptyCopy = false;
       for (int i = 0; i < dims; i++) {
-         for (int j = 1; j < i; j++) out;
-         out << "for (size_t id" << i << " = 0; id" << i << " < " << fInputShape[i].GetVal() << "; id"
-             << i << "++) {\n";
+         int64_t startVal = std::max<int64_t>(0, -fPads[i].first);
+         startExpr[i] = std::to_string(startVal);
+         if (!fInputShape[i].isParam && !fOutputShape[i].isParam) {
+            int64_t endVal = std::min<int64_t>(static_cast<int64_t>(fInputShape[i].dim),
+                                               static_cast<int64_t>(fOutputShape[i].dim) - fPads[i].first);
+            if (fOutputShape[i].dim == 0 || startVal >= endVal) {
+               emptyCopy = true;
+            }
+            endExpr[i] = std::to_string(endVal);
+         } else {
+            if (fPads[i].second < 0) {
+               endExpr[i] = "(static_cast<int64_t>(" + fInputShape[i].GetVal() + ") - "
+                          + std::to_string(-fPads[i].second) + ")";
+            } else {
+               endExpr[i] = "static_cast<int64_t>(" + fInputShape[i].GetVal() + ")";
+            }
+         }
       }
-      // compute index from strides
-      //linear_index = i_1 * stride[0] + i_2 * stride[1] + ... + i_N * stride[N-1]
-      for (int j = 0; j < dims; j++) out;
-      out << "tensor_" << fNY << "[";
-      for (int i = 0; i < dims; i++) {
-         out << "(id" << i;
-         if (fPads[i].first != 0) out << " + " << fPads[i].first;
-         out << ")";
-         if (i < dims-1) out << " * (" << outStride[i].GetVal() << ") + ";
-      }
-      out << "] =\ntensor_" << fNX << "[";
-      for (int i = 0; i < dims; i++) {
-         out << "id" << i;
-         if (i < dims-1) out << " * (" << inputStride[i].GetVal() << ") + ";
-         // the last stride is only known at run time if the input is strided
-         else if (fHasStridedInput) out << " * (" << inputStride[i].GetVal() << ")";
-      }
-      out << "];\n";
-      for (int i = dims-1; i >= 0; i--) {
-         for (int j = 1; j < i; j++) out;
-         out << "}\n";
+
+      if (!emptyCopy) {
+         // copy now data from input tensor in output ones
+         for (int i = 0; i < dims; i++) {
+            out << "for (int64_t id" << i << " = " << startExpr[i] << "; id" << i << " < " << endExpr[i]
+                << "; id" << i << "++) {\n";
+         }
+         // compute index from strides
+         //linear_index = i_1 * stride[0] + i_2 * stride[1] + ... + i_N * stride[N-1]
+         out << "tensor_" << fNY << "[";
+         for (int i = 0; i < dims; i++) {
+            out << "(id" << i;
+            if (fPads[i].first > 0)
+               out << " + " << fPads[i].first;
+            else if (fPads[i].first < 0)
+               out << " - " << -fPads[i].first;
+            out << ")";
+            if (i < dims - 1) out << " * (" << outStride[i].GetVal() << ") + ";
+         }
+         out << "] =\ntensor_" << fNX << "[";
+         for (int i = 0; i < dims; i++) {
+            out << "id" << i;
+            if (i < dims - 1) out << " * (" << inputStride[i].GetVal() << ") + ";
+            // the last stride is only known at run time if the input is strided
+            else if (fHasStridedInput) out << " * (" << inputStride[i].GetVal() << ")";
+         }
+         out << "];\n";
+         for (int i = dims - 1; i >= 0; i--) {
+            out << "}\n";
+         }
       }
 
       return out.str();
@@ -250,24 +295,33 @@ public:
 
       op += "bool interior = true;\n";
       for (std::size_t d = 0; d < D; ++d) {
-         std::string hi;
-         if (fPads[d].first != 0)
-            hi = "(" + std::to_string(fPads[d].first) + " + " + fInputShape[d].GetVal() + ")";
-         else
-            hi = fInputShape[d].GetVal();
-         op += "interior = interior";
-         if (fPads[d].first > 0)
-            op += " && (out_" + std::to_string(d) + " >= " + std::to_string(fPads[d].first) + "u)";
-         op += " && (out_" + std::to_string(d) + " < static_cast<std::size_t>(" + hi + "));\n";
+         const std::string outCoord = "out_" + std::to_string(d);
+         const std::string inDim = "static_cast<std::size_t>(" + fInputShape[d].GetVal() + ")";
+         if (fPads[d].first > 0) {
+            const std::string p = "static_cast<std::size_t>(" + std::to_string(fPads[d].first) + ")";
+            op += "interior = interior && (" + outCoord + " >= " + p + ") && ((" + outCoord + " - " + p + ") < " + inDim + ");\n";
+         } else if (fPads[d].first < 0) {
+            const std::string shift = "static_cast<std::size_t>(" + std::to_string(-fPads[d].first) + ")";
+            op += "interior = interior && ((" + outCoord + " + " + shift + ") < " + inDim + ");\n";
+         } else {
+            op += "interior = interior && (" + outCoord + " < " + inDim + ");\n";
+         }
       }
       op += "\n";
 
       op += "if (interior) {\n";
       op += "std::size_t const input_idx =\n";
       for (std::size_t d = 0; d < D; ++d) {
-         std::string lo = std::to_string(fPads[d].first);
-         op += "(out_" + std::to_string(d) + " - " + lo + "u) * static_cast<std::size_t>("
-               + inputStrides[d].GetVal() + ")";
+         const std::string outCoord = "out_" + std::to_string(d);
+         std::string inCoord;
+         if (fPads[d].first > 0) {
+            inCoord = "(" + outCoord + " - static_cast<std::size_t>(" + std::to_string(fPads[d].first) + "))";
+         } else if (fPads[d].first < 0) {
+            inCoord = "(" + outCoord + " + static_cast<std::size_t>(" + std::to_string(-fPads[d].first) + "))";
+         } else {
+            inCoord = outCoord;
+         }
+         op += inCoord + " * static_cast<std::size_t>(" + inputStrides[d].GetVal() + ")";
          op += (d + 1 < D) ? " +\n" : ";\n";
       }
       op += "output[elem_idx] = input[input_idx];\n";
