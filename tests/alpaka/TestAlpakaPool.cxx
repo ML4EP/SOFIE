@@ -14,6 +14,8 @@
 #include "models/onnx/references/AvgPoolCountIncludePad.ref.hxx"
 #include "GlobalAvgPool2d_FromONNX_GPU_ALPAKA.hxx"
 #include "models/onnx/references/GlobalAvgPool2d.ref.hxx"
+#include "GlobalMaxPool2d_FromONNX_GPU_ALPAKA.hxx"
+#include "models/onnx/references/GlobalMaxPool2d.ref.hxx"
 #include "DynamicMaxPool_FromONNX_GPU_ALPAKA.hxx"
 #include "DynamicPad_FromONNX_GPU_ALPAKA.hxx"
 
@@ -362,6 +364,41 @@ TEST_F(SofieAlpakaTest, GlobalAvgPool2d)
    constexpr size_t nOut_globalavg = sizeof(GlobalAvgPool2d_ExpectedOutput::output) / sizeof(float);
 
    for (size_t i = 0; i < nOut_globalavg; ++i) {
+      EXPECT_LE(std::abs(res_ptr[i] - correct[i]), TOLERANCE) << "i=" << i;
+   }
+}
+
+// GlobalMaxPool: one output per channel = the maximum of the whole channel.
+// All the input values are negative, so a maximum starting from 0 would be wrong.
+TEST_F(SofieAlpakaTest, GlobalMaxPool2d)
+{
+   constexpr float TOLERANCE = DEFAULT_TOLERANCE;
+
+   std::vector<float> input(2 * 3 * 4 * 5);
+   for (size_t i = 0; i < input.size(); ++i) input[i] = -float((i * 7 + 3) % 20) - float(i / 20) - 1.f;
+
+   auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{input.size()}));
+   float* input_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(input_h));
+   for (Idx i = 0; i < input.size(); ++i) input_ptr[i] = input[i];
+   auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{input.size()}));
+   alpaka::memcpy(queue, input_d, input_h);
+   alpaka::wait(queue);
+
+   auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{sizeof(GlobalMaxPool2d_ExpectedOutput::output) / sizeof(float)}));
+
+   {
+      SOFIE_GlobalMaxPool2d::Session<TestTag> session("GlobalMaxPool2d_FromONNX_GPU_ALPAKA.dat");
+      auto result = session.infer(input_d);
+      alpaka::wait(queue);
+      alpaka::memcpy(queue, result_h, result);
+      alpaka::wait(queue);
+   }
+
+   float* res_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+   float* correct = GlobalMaxPool2d_ExpectedOutput::output;
+   constexpr size_t nOut_globalmax = sizeof(GlobalMaxPool2d_ExpectedOutput::output) / sizeof(float);
+
+   for (size_t i = 0; i < nOut_globalmax; ++i) {
       EXPECT_LE(std::abs(res_ptr[i] - correct[i]), TOLERANCE) << "i=" << i;
    }
 }
