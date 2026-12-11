@@ -26,7 +26,7 @@ struct RAttributes_Pool {
    std::vector<size_t> strides;
 };
 
-enum PoolOpMode { InvalidPool, MaxPool, AveragePool, GlobalAveragePool };
+enum PoolOpMode { InvalidPool, MaxPool, AveragePool, GlobalAveragePool, GlobalMaxPool };
 
 template<typename T>
 class ROperator_Pool final : public ROperator_ALPAKA
@@ -222,9 +222,9 @@ public:
       for (size_t i = 1; i < dimShapeX.size(); i++)
          fShapeX[i] = dimShapeX[i].dim;
        fDim = fShapeX.size() - 2;
-      // case of GlobalAveragePool. It is a pool case with kernel shape == image shape
-      if (fPoolMode == GlobalAveragePool) {
-         fPoolMode = AveragePool;
+      // case of GlobalAveragePool and GlobalMaxPool. They are pool cases with kernel shape == image shape
+      if (fPoolMode == GlobalAveragePool || fPoolMode == GlobalMaxPool) {
+         fPoolMode = (fPoolMode == GlobalMaxPool) ? MaxPool : AveragePool;
          fAttrKernelShape.resize(3);
          fAttrKernelShape[0] = fShapeX[2];
          if (fDim > 1)
