@@ -192,9 +192,10 @@ What each arithmetic family lowers:
 
 Every arithmetic handler absorbs a following chain of single-reader steps into its store
 (`AbsorbedEpilogue`, `QuantStorePlan`): `Encode → Decode` on one grid (a snap), `Relu`, `Clip`
-with constant bounds, a `Reshape` (it moves no element), and for the GEMM families with a
-residual, one `Add` of a residual. The store applies them in graph order. The chain ends at its
-last `Relu`, `Clip` or `Add`: a trailing boundary pair is left to the form decision.
+with constant bounds, `LeakyRelu`, `Sigmoid` (in float, as the float operator computes it), a
+`Reshape` (it moves no element), and for the GEMM families with a residual, one `Add` of a
+residual. The store applies them in graph order. The chain ends at its last `Relu`, `Clip`,
+`LeakyRelu`, `Sigmoid` or `Add`: a trailing boundary pair is left to the form decision.
 
 A boundary the workflow keeps as a kernel still joins SOFIE's elementwise fusion when it is
 per-tensor: a single-reader chain such as `Clip → Encode → Decode` becomes one kernel instead of

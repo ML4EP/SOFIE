@@ -2,8 +2,10 @@
 
 #include "SOFIE/ROperator_BasicBinary.hxx"
 #include "SOFIE/ROperator_Clip.hxx"
+#include "SOFIE/ROperator_LeakyRelu.hxx"
 #include "SOFIE/ROperator_Relu.hxx"
 #include "SOFIE/ROperator_Reshape.hxx"
+#include "SOFIE/ROperator_Sigmoid.hxx"
 #include "SOFIE/quantization/frontend/ROperator_QuantBoundary.hxx"
 
 #include <stdexcept>
@@ -67,6 +69,14 @@ std::optional<AbsorbedEpilogue> FindAbsorbableEpilogue(const QuantContext &ctx, 
       } else if (const auto *clip = dynamic_cast<const ROperator_Clip<float> *>(consumer);
                  clip != nullptr && clip->ClipBoundsAreConstant()) {
          chain.steps.push_back(QuantEpilogueStep::Clamp(clip->ClipMin(), clip->ClipMax()));
+         chain.absorption.operators.push_back(*index);
+         tensor = std::string(consumer->GetOpOutputTensors()[0]);
+      } else if (const auto *leaky = dynamic_cast<const ROperator_LeakyRelu<float> *>(consumer)) {
+         chain.steps.push_back(QuantEpilogueStep::LeakyRelu(leaky->GetAlpha()));
+         chain.absorption.operators.push_back(*index);
+         tensor = std::string(consumer->GetOpOutputTensors()[0]);
+      } else if (dynamic_cast<const ROperator_Sigmoid<float> *>(consumer) != nullptr) {
+         chain.steps.push_back(QuantEpilogueStep::Sigmoid());
          chain.absorption.operators.push_back(*index);
          tensor = std::string(consumer->GetOpOutputTensors()[0]);
       } else if (auto other = residual && chain.absorption.sideInputs.empty() ? ResidualOfAdd(ctx, consumer, tensor)

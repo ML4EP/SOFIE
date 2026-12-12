@@ -83,7 +83,8 @@ public:
 // Gemm and MatMul: int8 x int8 through sofieBLAS int8Matmul
 // (int8 output with the library epilogue where it applies), E4M3 x E4M3 through
 // matmulFp8Fp32, strided-batched for two runtime operands. Absorbs a following
-// [encode, decode,] Relu / Clip into its epilogue. Lowered to ROperator_QuantizedDenseLinear.
+// [encode, decode,] Relu / Clip / LeakyRelu / Sigmoid into its epilogue. Lowered to
+// ROperator_QuantizedDenseLinear.
 class DenseLinearHandler final : public IQuantOpHandler {
 public:
    const char *Name() const override { return "dense-linear"; }
@@ -95,7 +96,7 @@ public:
 
 // Conv (standard, grouped, depthwise): im2col + sofieBLAS int8Matmul / matmulFp8Fp32 per
 // group, or a direct kernel for depthwise and asymmetric cases. Absorbs a following
-// [encode, decode,] Relu / Clip. Lowered to ROperator_QuantizedConv.
+// [encode, decode,] Relu / Clip / LeakyRelu / Sigmoid. Lowered to ROperator_QuantizedConv.
 class ConvHandler final : public IQuantOpHandler {
 public:
    const char *Name() const override { return "conv"; }

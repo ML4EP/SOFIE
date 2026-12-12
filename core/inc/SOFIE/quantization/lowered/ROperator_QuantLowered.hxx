@@ -24,14 +24,16 @@ namespace SOFIE {
 std::string QuantLoadExpression(const QuantBinding &binding, const std::string &element);
 
 // One step a lowered operator applies to its real value before the store: an operator it
-// absorbed (a boundary pair's snap, Relu, Clip, a residual Add) or one fused by the parser.
+// absorbed (a boundary pair's snap, Relu, Clip, LeakyRelu, Sigmoid, a residual Add) or one fused
+// by the parser.
 struct QuantEpilogueStep {
-   enum class Kind { Snap, Relu, Clamp, Residual };
+   enum class Kind { Snap, Relu, Clamp, Residual, LeakyRelu, Sigmoid };
    Kind kind = Kind::Relu;
    std::optional<QuantSpec> spec;            // Snap: the pair's grid
    std::pair<double, double> bounds{0, 0};   // Clamp: the constant bounds
    QuantBinding residual;                    // Residual: a tensor of the output's shape, read at
    double residualScale = 1.0;               // the output's index and added times this scale
+   double alpha = 0.0;                       // LeakyRelu: the slope below zero
 
    static QuantEpilogueStep Snap(const QuantSpec &grid) { return {Kind::Snap, grid, {0, 0}, {}, 1.0}; }
    static QuantEpilogueStep Relu() { return {Kind::Relu, std::nullopt, {0, 0}, {}, 1.0}; }
@@ -40,6 +42,8 @@ struct QuantEpilogueStep {
    {
       return {Kind::Residual, std::nullopt, {0, 0}, std::move(binding), scale};
    }
+   static QuantEpilogueStep LeakyRelu(double alpha) { return {Kind::LeakyRelu, std::nullopt, {0, 0}, {}, 1.0, alpha}; }
+   static QuantEpilogueStep Sigmoid() { return {Kind::Sigmoid, std::nullopt, {0, 0}, {}, 1.0}; }
 };
 
 // Store recipe for a lowered operator's result. The arithmetic yields the real value `double v`;
