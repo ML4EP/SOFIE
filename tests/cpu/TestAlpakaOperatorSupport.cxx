@@ -276,79 +276,80 @@ TEST(AlpakaOperatorSupport, OperatorKindAndToStringCoverage)
 {
    ROperator_Gelu gelu("X", "Y");
    EXPECT_EQ(gelu.GetKind(), OperatorKind::GELU);
-   EXPECT_STREQ(toString(gelu.GetKind()), "GELU");
+   EXPECT_STREQ(OperatorKindToString.at(gelu.GetKind()), "GELU");
 
    ROperator_BasicIs<EBasicIsOperator::kIsInf> basicIs("X", "Y");
    EXPECT_EQ(basicIs.GetKind(), OperatorKind::BASIC_IS);
-   EXPECT_STREQ(toString(basicIs.GetKind()), "BASIC_IS");
+   EXPECT_STREQ(OperatorKindToString.at(basicIs.GetKind()), "BASIC_IS");
 
    ROperator_BasicBinary<float, EBasicBinaryOperator::Add> basicBinary("A", "B", "Y");
    EXPECT_EQ(basicBinary.GetKind(), OperatorKind::BASIC_BINARY);
-   EXPECT_STREQ(toString(basicBinary.GetKind()), "BASIC_BINARY");
+   EXPECT_STREQ(OperatorKindToString.at(basicBinary.GetKind()), "BASIC_BINARY");
 
    ROperator_BasicNary<float, EBasicNaryOperator::Sum> basicNary({"A", "B"}, "Y");
    EXPECT_EQ(basicNary.GetKind(), OperatorKind::BASIC_NARY);
-   EXPECT_STREQ(toString(basicNary.GetKind()), "BASIC_NARY");
+   EXPECT_STREQ(OperatorKindToString.at(basicNary.GetKind()), "BASIC_NARY");
 
    ROperator_Concat concat({"A", "B"}, 0, 0, "Y");
    EXPECT_EQ(concat.GetKind(), OperatorKind::CONCAT);
-   EXPECT_STREQ(toString(concat.GetKind()), "CONCAT");
+   EXPECT_STREQ(OperatorKindToString.at(concat.GetKind()), "CONCAT");
 
    ROperator_Transpose transpose({1, 0}, "X", "Y");
    EXPECT_EQ(transpose.GetKind(), OperatorKind::TRANSPOSE);
-   EXPECT_STREQ(toString(transpose.GetKind()), "TRANSPOSE");
+   EXPECT_STREQ(OperatorKindToString.at(transpose.GetKind()), "TRANSPOSE");
 
    ROperator_Tile<float> tile("repeats", "X", "Y");
    EXPECT_EQ(tile.GetKind(), OperatorKind::TILE);
-   EXPECT_STREQ(toString(tile.GetKind()), "TILE");
+   EXPECT_STREQ(OperatorKindToString.at(tile.GetKind()), "TILE");
 
    ROperator_Where<float> whereOp("C", "X", "Y", "Z");
    EXPECT_EQ(whereOp.GetKind(), OperatorKind::WHERE);
-   EXPECT_STREQ(toString(whereOp.GetKind()), "WHERE");
+   EXPECT_STREQ(OperatorKindToString.at(whereOp.GetKind()), "WHERE");
 
    ROperator_Shape shape(0, 1, "X", "Y");
    EXPECT_EQ(shape.GetKind(), OperatorKind::SHAPE);
-   EXPECT_STREQ(toString(shape.GetKind()), "SHAPE");
+   EXPECT_STREQ(OperatorKindToString.at(shape.GetKind()), "SHAPE");
 
    ROperator_Softmax softmax(1, "X", "Y");
    EXPECT_EQ(softmax.GetKind(), OperatorKind::SOFTMAX);
-   EXPECT_STREQ(toString(softmax.GetKind()), "SOFTMAX");
+   EXPECT_STREQ(OperatorKindToString.at(softmax.GetKind()), "SOFTMAX");
 
    ROperator_Identity<float> identity("X", "Y");
    EXPECT_EQ(identity.GetKind(), OperatorKind::IDENTITY);
-   EXPECT_STREQ(toString(identity.GetKind()), "IDENTITY");
+   EXPECT_STREQ(OperatorKindToString.at(identity.GetKind()), "IDENTITY");
 
    ROperator_Erf<float> erf("X", "Y");
    EXPECT_EQ(erf.GetKind(), OperatorKind::ERF);
-   EXPECT_STREQ(toString(erf.GetKind()), "ERF");
+   EXPECT_STREQ(OperatorKindToString.at(erf.GetKind()), "ERF");
 
    ROperator_HardSigmoid<float> hardSigmoid(0.2f, 0.5f, "X", "Y");
    EXPECT_EQ(hardSigmoid.GetKind(), OperatorKind::HARDSIGMOID);
-   EXPECT_STREQ(toString(hardSigmoid.GetKind()), "HARDSIGMOID");
+   EXPECT_STREQ(OperatorKindToString.at(hardSigmoid.GetKind()), "HARDSIGMOID");
 
    ROperator_HardSwish<float> hardSwish("X", "Y");
    EXPECT_EQ(hardSwish.GetKind(), OperatorKind::HARDSWISH);
-   EXPECT_STREQ(toString(hardSwish.GetKind()), "HARDSWISH");
+   EXPECT_STREQ(OperatorKindToString.at(hardSwish.GetKind()), "HARDSWISH");
 
    ROperator_Swish swish("X", "Y");
    EXPECT_EQ(swish.GetKind(), OperatorKind::SWISH);
-   EXPECT_STREQ(toString(swish.GetKind()), "SWISH");
+   EXPECT_STREQ(OperatorKindToString.at(swish.GetKind()), "SWISH");
 
    ROperator_NonZero<float> nonZero("X", "Y");
    EXPECT_EQ(nonZero.GetKind(), OperatorKind::NONZERO);
-   EXPECT_STREQ(toString(nonZero.GetKind()), "NONZERO");
+   EXPECT_STREQ(OperatorKindToString.at(nonZero.GetKind()), "NONZERO");
 
    ROperator_BitwiseNot<int32_t> bitwiseNot("X", "Y");
    EXPECT_EQ(bitwiseNot.GetKind(), OperatorKind::BITWISE_NOT);
-   EXPECT_STREQ(toString(bitwiseNot.GetKind()), "BITWISE_NOT");
+   EXPECT_STREQ(OperatorKindToString.at(bitwiseNot.GetKind()), "BITWISE_NOT");
 
    std::set<std::string> seenNames;
    const int maxKind = static_cast<int>(OperatorKind::SWISH);
    for (int i = 0; i <= maxKind; ++i) {
       OperatorKind kind = static_cast<OperatorKind>(i);
-      const char *str = toString(kind);
+      auto it = OperatorKindToString.find(kind);
+      ASSERT_NE(it, OperatorKindToString.end()) << "Missing OperatorKindToString entry for OperatorKind(" << i << ")";
+      const char *str = it->second;
       ASSERT_NE(str, nullptr);
-      EXPECT_STRNE(str, "UNKNOWN") << "Missing toString entry for OperatorKind(" << i << ")";
       if (kind != OperatorKind::UNDEFINED) {
          EXPECT_STRNE(str, "UNDEFINED");
       } else {
@@ -357,7 +358,7 @@ TEST(AlpakaOperatorSupport, OperatorKindAndToStringCoverage)
       EXPECT_TRUE(seenNames.insert(str).second) << "Duplicate OperatorKind name: " << str;
    }
    EXPECT_EQ(seenNames.size(), static_cast<size_t>(maxKind + 1));
-   EXPECT_STREQ(toString(static_cast<OperatorKind>(maxKind + 100)), "UNKNOWN");
+   EXPECT_EQ(OperatorKindToString.find(static_cast<OperatorKind>(maxKind + 100)), OperatorKindToString.end());
 }
 
 TEST(AlpakaOperatorSupport, MultipleGeluDeduplicatesSessionKernel)

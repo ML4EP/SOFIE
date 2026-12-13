@@ -125,8 +125,7 @@ inline const char *toString(EFusionMappingType type)
    return "Unsupported";
 }
 
-inline const char* toString(OperatorKind kind) {
-   static const std::unordered_map<OperatorKind, const char*> kindToString = {
+inline const std::unordered_map<OperatorKind, const char*> OperatorKindToString = {
       {OperatorKind::GEMM,              "GEMM"},
       {OperatorKind::LAYERNORM,         "LAYERNORM"},
       {OperatorKind::RELU,              "RELU"},
@@ -204,10 +203,7 @@ inline const char* toString(OperatorKind kind) {
       {OperatorKind::LSTM,              "LSTM"},
       {OperatorKind::RNN,               "RNN"},
       {OperatorKind::SWISH,             "SWISH"}
-   };
-   auto it = kindToString.find(kind);
-   return (it != kindToString.end()) ? it->second : "UNKNOWN";
-}
+};
 
 /// name of the Session member holding the user-provided strides (in elements) of a graph-input tensor;
 /// it is empty when the input is contiguous

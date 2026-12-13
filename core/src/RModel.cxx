@@ -759,7 +759,7 @@ void RModel::Initialize(const std::map<std::string, size_t> & inputParams, bool 
          auto& r = *fOperators[op_idx].get();
          std::cout << "Initializing operator " << i << "  " << typeid(r).name() << std::endl;
       }
-      Utils::TraceGeneration(*this, "initializing operator " + std::to_string(op_idx) + " (" + toString(fOperators[op_idx]->GetKind()) + ")");
+      Utils::TraceGeneration(*this, "initializing operator " + std::to_string(op_idx) + " (" + OperatorKindToString.at(fOperators[op_idx]->GetKind()) + ")");
       fOperators[op_idx]->Initialize(*this);
       // every operator reading a strided graph input must be able to access it through its strides
       if (fStridedInput && !fOperators[op_idx]->IsOutputConstant()) {
