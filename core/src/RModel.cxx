@@ -463,6 +463,64 @@ void RModel::UpdateInitializedTensor(std::string tensor_name, ETensorType type, 
     fInitializedTensors[tensor_name] = new_tensor;
 }
 
+void RModel::UpdateInitializedTensor(const std::string &tensor_name, ETensorType type,
+                                     const std::vector<std::size_t> &shape, const void *raw_data) {
+   if (!raw_data) {
+      throw std::runtime_error("sofie: null weight buffer passed when updating tensor " + tensor_name);
+   }
+   size_t size = ConvertShapeToLength(shape);
+   auto itemsize = GetTypeSize(type);
+   std::shared_ptr<void> data(malloc(size * itemsize), free);
+   std::memcpy(data.get(), raw_data, size * itemsize);
+   UpdateInitializedTensor(tensor_name, type, shape, data);
+}
+
+void RModel::UpdateInitializedTensors(const std::unordered_map<std::string, std::shared_ptr<void>> &weights) {
+   // Validate all target tensors before mutating model state
+   for (const auto &entry : weights) {
+      const std::string clean_name = UTILITY::Clean_name(entry.first);
+      if (fInitializedTensors.find(clean_name) == fInitializedTensors.end()) {
+         throw std::runtime_error("sofie: initialized tensor " + clean_name + " not found when trying to update it");
+      }
+      if (!entry.second) {
+         throw std::runtime_error("sofie: null weight buffer passed when updating tensor " + clean_name);
+      }
+   }
+   for (const auto &entry : weights) {
+      const std::string clean_name = UTILITY::Clean_name(entry.first);
+      auto it = fInitializedTensors.find(clean_name);
+      const bool is_constant = it->second.IsConstantTensor();
+      const bool is_not_writable = it->second.IsNotWritable();
+      std::vector<std::size_t> shape = it->second.shape();
+      InitializedTensor updated {it->second.type(), shape, entry.second, is_constant};
+      if (is_not_writable) {
+         updated.SetNotWritable();
+      }
+      it->second = std::move(updated);
+   }
+}
+
+void RModel::UpdateInitializedTensors(const std::unordered_map<std::string, const void *> &weights) {
+   std::unordered_map<std::string, std::shared_ptr<void>> owned;
+   owned.reserve(weights.size());
+   for (const auto &entry : weights) {
+      const std::string clean_name = UTILITY::Clean_name(entry.first);
+      auto it = fInitializedTensors.find(clean_name);
+      if (it == fInitializedTensors.end()) {
+         throw std::runtime_error("sofie: initialized tensor " + clean_name + " not found when trying to update it");
+      }
+      if (!entry.second) {
+         throw std::runtime_error("sofie: null weight buffer passed when updating tensor " + clean_name);
+      }
+      size_t size = ConvertShapeToLength(it->second.shape());
+      auto itemsize = GetTypeSize(it->second.type());
+      std::shared_ptr<void> data(malloc(size * itemsize), free);
+      std::memcpy(data.get(), entry.second, size * itemsize);
+      owned.emplace(clean_name, std::move(data));
+   }
+   UpdateInitializedTensors(owned);
+}
+
 std::shared_ptr<void> RModel::GetInitializedTensorData(std::string tensor_name) {
     auto f = fInitializedTensors.find(tensor_name);
     if (f == fInitializedTensors.end()) {
@@ -488,19 +546,6 @@ std::vector<std::string> RModel::GetInitializedTensorNames() const {
       names.push_back(it.first);
    }
    return names;
-}
-
-void RModel::ResetInitializedTensors() {
-   fInitializedTensors.clear();
-}
-
-void RModel::ResetInitializedTensors(const std::vector<std::string> &tensor_names) {
-   for (const auto &name : tensor_names) {
-      auto it = fInitializedTensors.find(name);
-      if (it != fInitializedTensors.end()) {
-         fInitializedTensors.erase(it);
-      }
-   }
 }
 
 void RModel::SetNotWritableInitializedTensor(const std::string & tensor_name) {
