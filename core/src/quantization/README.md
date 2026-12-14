@@ -158,11 +158,15 @@ What each arithmetic family lowers:
   which are far slower (the SOFIE trace notes such a layer).
   Batched MatMul with a runtime right operand needs it transposed to [N, K] first (the
   canonicalisation in `RModel` does that). Plain symmetric int8 outputs are written by one
-  fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`), and
+  fused sofieBLAS int8-output call (per-channel weights use `int8MatmulVectorAlpha`),
   unscaled fp16 outputs by one `matmulFp16Fp16` call that adds the fp16 bias and Relu in
   float and rounds once, as ONNX Runtime's Gemm does (only when that is exact: alpha 1 and a
-  bias fp16 holds unchanged); everything else runs the int32 / float accumulator through a
-  SOFIE epilogue kernel. An fp16 GEMM also adds a residual (a runtime tensor of its output's
+  bias fp16 holds unchanged), and full-range E4M3 outputs on a power-of-two scale by one
+  `matmulFp8Fp8` call that adds a BF16 bias and Relu in float, multiplies by 1 / scale (exact
+  for a power of two) and rounds once (only when that is the epilogue kernel's result: alpha 1,
+  a bias BF16 holds unchanged, no batch, no residual); everything else runs the int32 / float
+  accumulator through a SOFIE epilogue kernel.
+  An fp16 GEMM also adds a residual (a runtime tensor of its output's
   shape) in its epilogue, and the parser leaves the GEMM result unrounded before it: a bias-free
   MatMul and its Add become one Gemm with the residual as C, and a Gemm with a bias absorbs the
   Add that follows it, which reads the residual as a side input. The fused call reads the residual
@@ -259,7 +263,8 @@ sofieBLAS still lacks, and what SOFIE does meanwhile (this table is the record):
 | int8 output with a zero point, uint8, narrow range or clip | int32 accumulator + SOFIE epilogue kernel |
 | int8 matmul with rescaled float output | int32 accumulator + SOFIE epilogue kernel |
 | column sums for zero-point correction | folded at code generation (constant weights only) |
-| fp8 matmul with a float bias (it takes BF16) | SOFIE epilogue kernel adds the float bias |
+| fp8 matmul with a float bias (it takes BF16) | SOFIE epilogue kernel adds a bias BF16 does not hold |
+| strided-batched fp8 matmul with E4M3 output | float accumulator + SOFIE epilogue kernel |
 | int8 / fp8 convolution (implicit GEMM) | SOFIE im2col + strided-batched matmul, or a direct kernel |
 | per-call workspace query | the fixed 32 MiB sofieBLAS workspace is not accounted for |
 

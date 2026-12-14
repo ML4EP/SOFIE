@@ -14,6 +14,9 @@
 #include "FP8_NativeElementwiseAdd_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_NativeElementwiseMul_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_QDQ_ChainedMatMul_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_EncodedGemm_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_EncodedGemmOddScale_FromONNX_GPU_ALPAKA.hxx"
+#include "FP8_QDQ_EncodedGemmFloatBias_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_QDQ_ClippedOutput_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_QDQ_MatMulReluOut_FromONNX_GPU_ALPAKA.hxx"
 #include "FP8_QDQ_MatMulReluFloat_FromONNX_GPU_ALPAKA.hxx"
@@ -322,6 +325,42 @@ TEST_F(QuantizationAlpakaTest, FP8QdqChainedMatMulMatchesExactReference)
    auto x_d = ToDevice(x);
    SOFIE_FP8_QDQ_ChainedMatMul::Session<Gpu> model("FP8_QDQ_ChainedMatMul_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<float>(model, y.size(), x_d), y, "two FP8 MatMuls through an E4M3 carrier");
+}
+
+// A Gemm + Relu stored as an interior E4M3 pair, read back through an identity MatMul:
+// Y = E4M3(relu(x + bias) / sY) * sY. On the power-of-two scale matmulFp8Fp8 writes the pair;
+// the 7/64 scale and the bias value below BF16 precision keep the float path. x[0] and x[1] put
+// those two layers on ties that round the other way if they are fused, and x[5] puts the fused
+// layer on a tie (8.5 rounds to 8). Mirrors emit_fp8_qdq_encoded_gemm.
+TEST_F(QuantizationAlpakaTest, FP8QdqEncodedGemmMatchesExactReference)
+{
+   constexpr Idx M = 8, K = 16;
+   std::vector<float> x(M * K);
+   for (Idx i = 0; i < x.size(); ++i)
+      x[i] = XValue(i) / 32.0f;
+   x[0] = -1.0f / 32.0f;
+   x[5] = 4.0f / 32.0f;
+   auto x_d = ToDevice(x);
+
+   auto expected = [&](float yScale, Idx biasIndex, float biasValue) {
+      std::vector<float> y(M * K);
+      for (Idx m = 0; m < M; ++m)
+         for (Idx n = 0; n < K; ++n) {
+            const float bias = n == biasIndex ? biasValue : BiasValue(n) * 0.5f;
+            const float h = std::max(x[m * K + n] + bias, 0.0f);
+            const double q = static_cast<float>(static_cast<double>(h) / yScale);
+            y[m * K + n] = static_cast<float>(RoundToE4M3(q) * yScale);
+         }
+      return y;
+   };
+
+   SOFIE_FP8_QDQ_EncodedGemm::Session<Gpu> fused("FP8_QDQ_EncodedGemm_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(fused, M * K, x_d), expected(0.25f, K, 0.0f), "E4M3 Gemm + Relu output");
+   SOFIE_FP8_QDQ_EncodedGemmOddScale::Session<Gpu> oddScale("FP8_QDQ_EncodedGemmOddScale_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(oddScale, M * K, x_d), expected(7.0f / 64.0f, 0, 5.5f), "E4M3 output on a 7/64 scale");
+   SOFIE_FP8_QDQ_EncodedGemmFloatBias::Session<Gpu> floatBias("FP8_QDQ_EncodedGemmFloatBias_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<float>(floatBias, M * K, x_d), expected(0.25f, 1, 2.0f + 0x1p-18f),
+               "E4M3 output with a bias below BF16 precision");
 }
 
 namespace {

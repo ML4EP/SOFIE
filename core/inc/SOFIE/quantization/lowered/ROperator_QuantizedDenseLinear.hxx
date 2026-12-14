@@ -7,9 +7,11 @@
 // family (RQuantization_GemmFamily.hxx) fixes the operand codes and the library call:
 //
 //   fused:    families with fusedCodesOutput: one blas.int8Matmul / int8MatmulVectorAlpha /
-//             matmulFp16Fp16 / ...StridedBatched call writes the codes with a float scale, an
-//             output-unit bias and the library's Relu epilogue; requires a plain store
-//             (full-range int8, or unscaled fp16; per-channel weights use int8MatmulVectorAlpha)
+//             matmulFp16Fp16 / matmulFp8Fp8 / ...StridedBatched call writes the codes with a
+//             float scale, an output-unit bias and the library's Relu epilogue; requires a plain
+//             store (full-range int8, unscaled fp16, or E4M3 on a power-of-two scale; per-channel
+//             weights use int8MatmulVectorAlpha). matmulFp8Fp8 applies the operand scales itself,
+//             adds a BF16 bias in real units and multiplies by 1 / sY (scaleD) before its store.
 //   unfused:  the family's accumulate call (int8 -> int32, e4m3 -> float with the A/B scales as
 //             device scalars), then the epilogue kernel
 // The epilogue kernel computes v = scale * (acc - zpX * colsum[n]) + bias[n] in double and
@@ -42,9 +44,10 @@ struct QuantizedDenseLinearConfig {
    double fusedBeta = 1.0;        // Residual scale in output units: its step's scale*sR/sY
    std::string fusedAlphaVector;  // Per-channel alpha*sX*sW[n]/sY, float [N]
    std::string fusedBias;         // Output-unit bias with zero-point correction, [N] of the
-                                  // family's fusedBiasType
-   // Operand scales as float [1] device scalars, for families with scalesInLibrary.
-   std::string scaleX, scaleW;
+                                  // family's fusedBiasType (real units with scalesInLibrary)
+   // Operand scales as float [1] device scalars, for families with scalesInLibrary, and the
+   // fused call's 1 / sY.
+   std::string scaleX, scaleW, scaleD;
 };
 
 class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
@@ -81,6 +84,8 @@ class ROperator_QuantizedDenseLinear final : public ROperator_QuantLowered {
          fused.alphaVector = Ptr(fC.fusedAlphaVector);
       if (!fC.fusedBias.empty())
          fused.bias = Ptr(fC.fusedBias);
+      if (!fC.scaleD.empty())
+         fused.scaleD = Ptr(fC.scaleD);
       fused.epilogue = fC.fusedEpilogue;
       if (const auto *residual = fC.store.Residual()) {
          fused.residual = Ptr(residual->residual.tensor);
@@ -97,7 +102,7 @@ public:
       fKind = OperatorKind::QUANTIZED_GEMM;
       fInputTensorNames = {fC.x, fC.w};
       for (const auto *t : {&fC.weightScales, &fC.columnSums, &fC.bias, &fC.fusedAlphaVector, &fC.fusedBias,
-                            &fC.scaleX, &fC.scaleW})
+                            &fC.scaleX, &fC.scaleW, &fC.scaleD})
          if (!t->empty())
             fInputTensorNames.push_back(*t);
       if (const auto *residual = fC.store.Residual())
