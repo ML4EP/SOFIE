@@ -391,6 +391,42 @@ def emit_fp8_qdq_chain():
     )
 
 
+def emit_fp8_qdq_encoded_gemm():
+    # A Gemm + Relu written as an interior E4M3 pair and read back through an identity MatMul,
+    # so Y = E4M3(relu(x + bias) / y_scale) * y_scale. matmulFp8Fp8 writes the pair when that is
+    # the epilogue kernel's store: the power-of-two scale with a BF16-exact bias. The 7/64 scale
+    # and the bias value below BF16 precision keep the float path; the test puts inputs on ties
+    # that would round the other way if they did not.
+    m, k = 8, 16
+    eye = [1.0 if r == c else 0.0 for r in range(k) for c in range(k)]
+    for name, y_scale, override in [("FP8_QDQ_EncodedGemm", 0.25, None),
+                                    ("FP8_QDQ_EncodedGemmOddScale", 7.0 / 64.0, (0, 5.5)),
+                                    ("FP8_QDQ_EncodedGemmFloatBias", 0.25, (1, 2.0 + 2.0 ** -18))]:
+        bias = np.array([(float((i * 5 + 1) % 9) - 4.0) * 0.5 for i in range(k)], dtype=np.float32)
+        if override is not None:
+            bias[override[0]] = override[1]
+        emit_fp8(
+            name,
+            [
+                helper.make_node("QuantizeLinear", ["X", "x_scale", "fp8_zp"], ["x_q"]),
+                helper.make_node("DequantizeLinear", ["x_q", "x_scale", "fp8_zp"], ["x_dq"]),
+                helper.make_node("DequantizeLinear", ["w1_fp8", "unit_scale", "fp8_zp"], ["w1_dq"]),
+                helper.make_node("Gemm", ["x_dq", "w1_dq", "bias"], ["gemm"], alpha=1.0, beta=1.0, transB=1),
+                helper.make_node("Relu", ["gemm"], ["h"]),
+                helper.make_node("QuantizeLinear", ["h", "y_scale", "fp8_zp"], ["h_q"]),
+                helper.make_node("DequantizeLinear", ["h_q", "y_scale", "fp8_zp"], ["h_dq"]),
+                helper.make_node("DequantizeLinear", ["w2_fp8", "unit_scale", "fp8_zp"], ["w2_dq"]),
+                helper.make_node("MatMul", ["h_dq", "w2_dq"], ["Y"]),
+            ],
+            [helper.make_tensor_value_info("X", TensorProto.FLOAT, [m, k])],
+            [helper.make_tensor_value_info("Y", TensorProto.FLOAT, [m, k])],
+            [e4m3_codes("w1_fp8", eye, [k, k]), e4m3_codes("w2_fp8", eye, [k, k]), fp8_zero_point(),
+             scalar_f("x_scale", 1.0 / 32.0), scalar_f("unit_scale", 1.0), scalar_f("y_scale", y_scale),
+             numpy_helper.from_array(bias, "bias")],
+            opset=19, ir=9,
+        )
+
+
 def emit_asymmetric_gemm():
     # The asymmetric-input Gemm spelling (the MatMul twin exists; the Gemm walk decides
     # zero-point handling separately).
@@ -1899,6 +1935,7 @@ def main():
     emit_fp8_qdq_clipped_output()
     emit_fp8_qdq_matmul_relu_out()
     emit_fp8_qdq_chain()
+    emit_fp8_qdq_encoded_gemm()
     emit_asymmetric_gemm()
     emit_per_channel_conv()
     emit_asymmetric_elementwise_add()

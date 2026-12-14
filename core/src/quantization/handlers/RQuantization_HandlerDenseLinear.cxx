@@ -4,9 +4,20 @@
 #include "SOFIE/quantization/handlers/RQuantization_HandlerSupport.hxx"
 #include "SOFIE/quantization/lowered/ROperator_QuantizedDenseLinear.hxx"
 
+#include <bit>
+
 namespace SOFIE {
 
 namespace {
+
+// Returns the BF16 bit pattern of float(value) when BF16 holds it exactly.
+std::optional<std::uint16_t> ExactBf16(double value)
+{
+   const auto bits = std::bit_cast<std::uint32_t>(static_cast<float>(value));
+   if ((bits & 0xFFFFu) != 0)
+      return std::nullopt;
+   return static_cast<std::uint16_t>(bits >> 16);
+}
 
 // Plan derived from the graph and shared by the Decide queries and Lower, so every form
 // offered to Decide is one Lower can build.
@@ -266,7 +277,8 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
                                                *config.store.spec);
    }
    bool fusedOutput = traits.fusedCodesOutput && afterResidual.IsPlainCodes(traits.operandType) &&
-                      (plan->batch == 1 || plan->w.IsPerTensor()) && (!config.store.Residual() || residualC);
+                      (plan->batch == 1 || (traits.fusedBatched && plan->w.IsPerTensor())) &&
+                      (!config.store.Residual() || residualC);
    bool fusedRelu = false;
    for (const auto &step : afterResidual.steps)
       fusedRelu |= step.kind == QuantEpilogueStep::Kind::Relu;
@@ -274,11 +286,12 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
    const double sx = plan->x.Scale();
    auto weightScale = [&](std::size_t n) { return plan->w.IsPerTensor() ? plan->w.Scale() : plan->w.Scale(n); };
 
-   // The fused epilogue's output-unit offset: bias minus the zero-point corrections, over sY.
+   // The fused epilogue's offset: bias minus the zero-point corrections, in output units (over
+   // sY), or in real units when the library applies the scales, sY last.
    std::vector<double> fusedOffset;
    const double residualOffset = residualC ? residualC->offset : 0.0;
    if (fusedOutput && (!bias.empty() || !columnSums.empty() || residualOffset != 0.0)) {
-      const double sy = config.store.spec->Scale();
+      const double sy = traits.scalesInLibrary ? 1.0 : config.store.spec->Scale();
       fusedOffset.resize(plan->N);
       for (std::size_t n = 0; n < plan->N; ++n) {
          const double correction = columnSums.empty() ? 0.0
@@ -289,14 +302,18 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
       }
    }
    // An exact-only family fuses when the epilogue's float arithmetic is the store's: unit alpha
-   // (acc + offset is then the float sum the epilogue kernel rounds) and an offset that its bias
-   // type holds unchanged.
+   // (acc + offset is then the float sum the epilogue kernel rounds; a family with the scales in
+   // the library applies them on both paths, and the plain store made its 1 / sY exact) and an
+   // offset that its bias type holds unchanged.
    if (fusedOutput && traits.fusedExactOnly) {
       const auto &out = *config.store.spec;
-      fusedOutput = plan->w.IsPerTensor() && alpha * sx * plan->w.Scale() / out.Scale() == 1.0;
+      fusedOutput = traits.scalesInLibrary ||
+                    (plan->w.IsPerTensor() && alpha * sx * plan->w.Scale() / out.Scale() == 1.0);
       for (std::size_t n = 0; fusedOutput && n < fusedOffset.size(); ++n) {
          const double asFloat = static_cast<double>(static_cast<float>(fusedOffset[n]));
-         fusedOutput = QuantDecodeCode(out, QuantEncodeValue(out, asFloat, 0), 0) == asFloat;
+         fusedOutput = traits.fusedBiasType == ETensorType::BFLOAT16
+                          ? ExactBf16(asFloat).has_value()
+                          : QuantDecodeCode(out, QuantEncodeValue(out, asFloat, 0), 0) == asFloat;
       }
    }
    if (fusedOutput && residualC)
@@ -328,6 +345,12 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
          if (traits.fusedBiasType == ETensorType::FLOAT) {
             std::vector<float> offset(fusedOffset.begin(), fusedOffset.end());
             rewriter.AddConstant(config.fusedBias, ETensorType::FLOAT, {plan->N}, ToBuffer(offset));
+         } else if (traits.fusedBiasType == ETensorType::BFLOAT16) {
+            // BF16 bit patterns, which the checks above made exact.
+            std::vector<std::uint16_t> bits(plan->N);
+            for (std::size_t n = 0; n < plan->N; ++n)
+               bits[n] = *ExactBf16(fusedOffset[n]);
+            rewriter.AddConstant(config.fusedBias, ETensorType::BFLOAT16, {plan->N}, ToBuffer(bits));
          } else {
             // Codes on the output grid, which the checks above made exact.
             std::vector<double> codes(plan->N);
@@ -337,7 +360,13 @@ bool DenseLinearHandler::Lower(const QuantContext &ctx, const LoweringDecision &
                                  PackCodes(traits.fusedBiasType, codes));
          }
       }
-      if (plan->w.IsPerTensor()) {
+      if (traits.scalesInLibrary) {
+         // The call applies sX and sW itself and multiplies by 1 / sY before its store.
+         config.fusedAlpha = alpha;
+         config.scaleD = name + "_sd";
+         rewriter.AddConstant(config.scaleD, ETensorType::FLOAT, {1},
+                              ToBuffer(std::vector<float>{static_cast<float>(1.0 / sy)}));
+      } else if (plan->w.IsPerTensor()) {
          config.fusedAlpha = alpha * sx * plan->w.Scale() / sy;
       } else {
          std::vector<float> alphas(plan->N);

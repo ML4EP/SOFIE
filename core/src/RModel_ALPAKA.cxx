@@ -34,10 +34,10 @@ bool IsByteBackedAlpakaTensorType(ETensorType type)
 }
 
 // Two-byte storage: FLOAT16 holds IEEE half bit patterns (fp16 codes of the quantization
-// workflow), which the generated code moves as uint16_t.
+// workflow) and BFLOAT16 bfloat16 ones (fp8 GEMM biases), which the generated code moves as uint16_t.
 bool IsHalfBackedAlpakaTensorType(ETensorType type)
 {
-   return type == ETensorType::FLOAT16 || type == ETensorType::UINT16;
+   return type == ETensorType::FLOAT16 || type == ETensorType::BFLOAT16 || type == ETensorType::UINT16;
 }
 
 } // namespace

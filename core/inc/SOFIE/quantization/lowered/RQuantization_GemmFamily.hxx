@@ -25,7 +25,7 @@ namespace SOFIE {
 
 enum class EQuantGemmFamily {
    Int8,   // int8 x int8 -> int32 (blas.int8Matmul*)
-   E4M3,   // e4m3 x e4m3 -> float (blas.matmulFp8Fp32*)
+   E4M3,   // e4m3 x e4m3 -> float or e4m3 (blas.matmulFp8Fp32* / matmulFp8Fp8)
    Fp16,   // fp16 x fp16 -> float or fp16 (blas.matmulFp16Fp32* / matmulFp16Fp16*)
 };
 
@@ -45,12 +45,15 @@ struct QuantGemmTraits {
    // The library has an epilogue that writes full-range operandType codes directly (scale, bias,
    // Relu, saturate); see ROperator_QuantizedDenseLinear's fused path.
    bool fusedCodesOutput;
-   // Storage of that epilogue's bias (FLOAT, or FLOAT16 for the fp16 family).
+   // Storage of that epilogue's bias (FLOAT, FLOAT16 for the fp16 family, BFLOAT16 for e4m3).
    ETensorType fusedBiasType;
    // The fused epilogue is used only where it computes the stored value exactly: alpha 1 and
-   // every bias value representable in fusedBiasType. The fp16 family sets it, since its output
-   // must match ONNX Runtime bit for bit; int8 accepts the library's float arithmetic.
+   // every bias value representable in fusedBiasType. The fp16 and e4m3 families set it, since
+   // their outputs must match the epilogue kernel bit for bit; int8 accepts the library's float
+   // arithmetic.
    bool fusedExactOnly;
+   // The codes-output call has a strided-batched form.
+   bool fusedBatched;
    // A residual (a runtime tensor of the output's shape: the Gemm's C, or the other operand of
    // an Add the Gemm absorbs) is added in the epilogue: by the fused call as C from its own
    // buffer times beta, by the epilogue kernel otherwise.
@@ -80,7 +83,7 @@ struct QuantGemmCall {
 std::string QuantGemmAccumulateCall(const QuantGemmTraits &traits, const QuantGemmCall &call);
 
 // Library epilogue of a codes-output call: D = saturate(alpha * acc + beta * C + bias), with Relu
-// when the epilogue names it.
+// when the epilogue names it; with scalesInLibrary, D = saturate(scaleD * (alpha * acc + bias)).
 struct QuantGemmFusedOutput {
    std::string alpha;          // Per-tensor float scale
    std::string alphaVector;    // Per-row float scales [m] (unbatched only); replaces alpha when set
@@ -89,6 +92,8 @@ struct QuantGemmFusedOutput {
    std::string residual;       // operandType codes of D's shape, added as C before the Relu;
                                // empty when absent (families with addsResidual)
    std::string beta = "1.0f";  // Float scale of the residual
+   std::string scaleD;         // Device scalar 1 / sY the result is multiplied by before the
+                               // store (families with scalesInLibrary)
 };
 
 // codes-output call adds a residual r as its C: D = round(alpha * acc + beta * C + offset),

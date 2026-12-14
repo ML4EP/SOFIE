@@ -11,7 +11,7 @@ bool IsBinaryWeightTensorType(ETensorType type)
           type == ETensorType::INT32 || type == ETensorType::INT64 ||
           type == ETensorType::FLOAT8E4M3FN || type == ETensorType::FLOAT8E4M3FNUZ ||
           type == ETensorType::FLOAT8E5M2 || type == ETensorType::FLOAT8E5M2FNUZ ||
-          type == ETensorType::FLOAT8E8M0 || type == ETensorType::FLOAT16;
+          type == ETensorType::FLOAT8E8M0 || type == ETensorType::FLOAT16 || type == ETensorType::BFLOAT16;
 }
 
 std::vector<BinaryWeightTensorEntry>
