@@ -45,11 +45,12 @@ inline std::vector<double> ReadCodes(const QuantContext &ctx, const std::string 
 
 // Epilogue an arithmetic operator absorbs after its single output `start`: a chain of steps,
 // each the exclusive consumer of the previous tensor (QuantGraphView::FindExclusiveConsumer), in any order:
-//   Encode -> Decode on one grid (a snap) | Relu | Clip (constant bounds) |
+//   Encode -> Decode on one grid (a snap) | Relu | Clip (constant bounds) | LeakyRelu | Sigmoid |
 //   Reshape (moves no element, so the flat index is unchanged) |
 //   Add of a residual (with `residual` set; at most one),
-// applied in graph order by the store. The chain ends at its last Relu, Clip or residual Add, so
-// nothing is absorbed without one: a trailing boundary pair is a form decision. The residual is
+// applied in graph order by the store. The chain ends at its last Relu, Clip, LeakyRelu, Sigmoid
+// or residual Add, so nothing is absorbed without one: a trailing boundary pair is a form
+// decision. The residual is
 // the other operand of an Add, a runtime tensor of the same shape written before the absorbing
 // operator runs; it becomes the absorption's side input, and its step names the tensor.
 struct AbsorbedEpilogue {

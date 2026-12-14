@@ -41,6 +41,15 @@ std::string QuantStorePlan::StoreStatements(const std::string &valueVar, const s
                 hi + " : " + valueVar + ");\n";
          break;
       }
+      case QuantEpilogueStep::Kind::LeakyRelu:
+         out += indent + valueVar + " = " + valueVar + " < 0.0 ? " + ExactDoubleLiteral(step.alpha) + " * " + valueVar +
+                " : " + valueVar + ";\n";
+         break;
+      case QuantEpilogueStep::Kind::Sigmoid:
+         // In float, as the float Sigmoid operator computes it; `acc` is the absorbing kernel's.
+         out += indent + valueVar + " = static_cast<double>(1.0f / (1.0f + SOFIE_DEVICE_exp(acc, -static_cast<float>(" +
+                valueVar + "))));\n";
+         break;
       case QuantEpilogueStep::Kind::Residual:
          if (residualElement.empty())
             throw std::logic_error("SOFIE quantization: a residual step in a kernel without a residual operand");

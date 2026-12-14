@@ -27,6 +27,9 @@
 #include "ONNX_QDQ_QuantGemm_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMul_AsymmetricInput_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMul_Relu_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMul_LeakyRelu_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantMatMul_LeakyRelu_Symmetric_FromONNX_GPU_ALPAKA.hxx"
+#include "ONNX_QDQ_QuantConv_Sigmoid_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMul_Chain_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_QuantMatMulMLP_FromONNX_GPU_ALPAKA.hxx"
 #include "ONNX_QDQ_AsymmetricConv_FromONNX_GPU_ALPAKA.hxx"
@@ -404,6 +407,31 @@ TEST_F(QuantizationAlpakaTest, QdqMatMulReluMatchesExactReference)
    ExpectExact(Infer<std::int8_t>(model, M * N, x_d), expected, "MatMul -> Relu -> Q");
 }
 
+// MatMul -> Q/DQ -> LeakyRelu -> Q on an asymmetric and a symmetric middle grid, the pair and the
+// LeakyRelu absorbed into the epilogue. Mirrors emit_matmul_leakyrelu.
+TEST_F(QuantizationAlpakaTest, QdqMatMulLeakyReluMatchesExactReference)
+{
+   constexpr Idx M = 256, K = 64, N = 64;
+   constexpr double sX = 0.03125, sW = 0.015625, sMid = 0.03125, sY = 0.015625;
+   const auto x = DenseInputCodes(M, K);
+   const auto acc = DenseAccumulate(x, M, K, N, [](Idx k, Idx n) { return GeneratorInt8Code(k * N + n); });
+   auto expectedFor = [&](int midZeroPoint) {
+      std::vector<std::int8_t> y(acc.size());
+      for (Idx i = 0; i < acc.size(); ++i) {
+         const double mid = (EncodeAffine(acc[i] * sX * sW, sMid, midZeroPoint) - midZeroPoint) * sMid;
+         y[i] = static_cast<std::int8_t>(EncodeInt8(mid < 0.0 ? 0.125 * mid : mid, sY));
+      }
+      return y;
+   };
+
+   auto x_d = ToDevice(x);
+   SOFIE_ONNX_QDQ_QuantMatMul_LeakyRelu::Session<Gpu> absorbed("ONNX_QDQ_QuantMatMul_LeakyRelu_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(absorbed, M * N, x_d), expectedFor(5), "MatMul -> Q/DQ (zero point 5) -> LeakyRelu");
+   SOFIE_ONNX_QDQ_QuantMatMul_LeakyRelu_Symmetric::Session<Gpu> symmetric(
+      "ONNX_QDQ_QuantMatMul_LeakyRelu_Symmetric_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(symmetric, M * N, x_d), expectedFor(0), "MatMul -> Q/DQ (symmetric) -> LeakyRelu");
+}
+
 // Four MatMul layers whose int8 carriers hand off directly. Mirrors emit_onnx_qdq_quantmatmul_chain.
 TEST_F(QuantizationAlpakaTest, QdqMatMulChainMatchesExactReference)
 {
@@ -555,4 +583,25 @@ TEST_F(QuantizationAlpakaTest, Int8ConvVariantsMatchExactReference)
    SOFIE_ONNX_QDQ_QuantConv_PerChannelWeight::Session<Gpu> perChannel(
       "ONNX_QDQ_QuantConv_PerChannelWeight_FromONNX_GPU_ALPAKA.dat");
    ExpectExact(Infer<std::int8_t>(perChannel, expected.size(), x_d), expected, "per-channel-weight Conv");
+}
+
+// Conv -> Q/DQ -> Sigmoid -> Q on the 1/256, zero point -128 grid; the Sigmoid runs in the conv's
+// epilogue, in float as the float operator does. No input of the Sigmoid lands near a rounding tie
+// of the output grid. Mirrors emit_conv_sigmoid.
+TEST_F(QuantizationAlpakaTest, QdqConvSigmoidMatchesExactReference)
+{
+   const auto x = ConvInputCodes();
+   auto x_d = ToDevice(x);
+   std::vector<std::int8_t> expected(kConvC * kConvL);
+   for (Idx oc = 0; oc < kConvC; ++oc)
+      for (Idx p = 0; p < kConvL; ++p) {
+         std::int32_t acc = 0;
+         for (Idx ic = 0; ic < kConvC; ++ic)
+            acc += x[ic * kConvL + p] * GeneratorInt8Code(oc * kConvC + ic);
+         const float mid = static_cast<float>(EncodeInt8(acc * 0.125 * 0.0625, 0.25) * 0.25);
+         expected[oc * kConvL + p] =
+            static_cast<std::int8_t>(EncodeAffine(1.0f / (1.0f + std::exp(-mid)), 0.00390625, -128));
+      }
+   SOFIE_ONNX_QDQ_QuantConv_Sigmoid::Session<Gpu> model("ONNX_QDQ_QuantConv_Sigmoid_FromONNX_GPU_ALPAKA.dat");
+   ExpectExact(Infer<std::int8_t>(model, expected.size(), x_d), expected, "Conv -> Q/DQ -> Sigmoid");
 }
