@@ -1594,6 +1594,14 @@ def make_GRUSequence():
     return _gru_model('GRUSequence', 4, 'forward', 0, seed=200)
 
 
+def make_GRUBidirectionalSequence():
+    return _gru_model('GRUBidirectionalSequence', 3, 'bidirectional', 0, seed=210)
+
+
+def make_GRUBidirectionalLinearBeforeReset():
+    return _gru_model('GRUBidirectionalLinearBeforeReset', 3, 'bidirectional', 1, seed=220)
+
+
 def make_Gather2d():
     nodes = [
         helper.make_node('Gather', ['X', 'I'], ['Y'], axis=0),
@@ -5989,6 +5997,8 @@ MODELS = {
     "GRUInitialBias": make_GRUInitialBias,
     "GRUSeqLength": make_GRUSeqLength,
     "GRUSequence": make_GRUSequence,
+    "GRUBidirectionalSequence": make_GRUBidirectionalSequence,
+    "GRUBidirectionalLinearBeforeReset": make_GRUBidirectionalLinearBeforeReset,
     "Gather2d": make_Gather2d,
     "GatherAxis0": make_GatherAxis0,
     "GatherAxis1": make_GatherAxis1,
@@ -6821,6 +6831,8 @@ TEST_INPUTS = {
     "GRUInitialBias": [f32(np.arange(1.0, 10.0), (1, 3, 3))],
     "GRUSeqLength": [f32(np.arange(1.0, 19.0), (2, 3, 3))],
     "GRUSequence": [rand_f32(60, (4, 2, 3))],
+    "GRUBidirectionalSequence": [rand_f32(61, (3, 2, 3))],
+    "GRUBidirectionalLinearBeforeReset": [rand_f32(62, (3, 2, 3))],
     "Gather2d": [f32(np.arange(0.0, 9.0), (3, 3))],
     "GatherAxis0": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
     "GatherAxis1": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
@@ -7784,6 +7796,8 @@ def _logsoftmax_reference(model, feeds):
 
 EXPECTED_OVERRIDES = {
     "GRUBidirectional": _recurrent_reference,
+    "GRUBidirectionalSequence": _recurrent_reference,
+    "GRUBidirectionalLinearBeforeReset": _recurrent_reference,
     "LSTMBidirectional": _recurrent_reference,
     "RNNBidirectional": _recurrent_reference,
     "RNNBidirectionalBatchwise": _recurrent_reference,

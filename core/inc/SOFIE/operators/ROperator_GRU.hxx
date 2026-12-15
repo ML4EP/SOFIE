@@ -746,6 +746,11 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
             out << OpName << "_feedback[i] = " << OpName << "_reset_gate[i + offset] * "
                 << OpName << "_initial_hidden_state[i];\n";
             out << "}\n";
+         } else {
+            // without initial_h the initial hidden state is zero
+            out << "for (size_t i = 0; i < " << size << "; i++) {\n";
+            out << OpName << "_feedback[i] = 0.;\n";
+            out << "}\n";
          }
          out << "} else {\n";
          if (direction == 0) {
@@ -782,6 +787,11 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
                 << "_n, &" << OpName << "_m2, &" << OpName << "_n, &" << OpName << "_alpha, tensor_" << fNR << " + "
                 << rh_offset << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state, &" << OpName << "_n, &"
                 << OpName << "_beta, " << OpName << "_feedback, &" << OpName << "_n);\n";
+         } else {
+            // without initial_h the initial hidden state is zero
+            out << "for (size_t i = 0; i < " << size << "; i++) {\n";
+            out << OpName << "_feedback[i] = 0.;\n";
+            out << "}\n";
          }
          out << "} else {\n";
          if (direction == 0) {
