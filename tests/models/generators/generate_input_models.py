@@ -1558,15 +1558,26 @@ def make_GRUSeqLength():
     return _model(graph, opset=14, ir_version=7)
 
 
-def _gru_model(name, seq_length, direction, linear_before_reset, seed):
+def _gru_model(name, seq_length, direction, linear_before_reset, seed, initial_h=False):
     # Small random weights keep the gates away from saturation, so every
     # term of the GRU equations changes the output.
     num_directions = 2 if direction == 'bidirectional' else 1
     batch_size, input_size, hidden_size = 2, 3, 4
+    initializer = [
+        _random_tensor('W', [num_directions, 3 * hidden_size, input_size], seed=seed),
+        _random_tensor('R', [num_directions, 3 * hidden_size, hidden_size], seed=seed + 1),
+        _random_tensor('B', [num_directions, 6 * hidden_size], seed=seed + 2),
+    ]
+    inputs = ['X', 'W', 'R', 'B']
+    if initial_h:
+        initializer.append(
+            _random_tensor('initial_h', [num_directions, batch_size, hidden_size], seed=seed + 3)
+        )
+        inputs += ['', 'initial_h']
     nodes = [
         helper.make_node(
             'GRU',
-            ['X', 'W', 'R', 'B'],
+            inputs,
             ['Y', 'Y_h'],
             direction=direction,
             hidden_size=hidden_size,
@@ -1581,11 +1592,7 @@ def _gru_model(name, seq_length, direction, linear_before_reset, seed):
             _vi('Y', FLOAT, [seq_length, num_directions, batch_size, hidden_size]),
             _vi('Y_h', FLOAT, [num_directions, batch_size, hidden_size]),
         ],
-        initializer=[
-            _random_tensor('W', [num_directions, 3 * hidden_size, input_size], seed=seed),
-            _random_tensor('R', [num_directions, 3 * hidden_size, hidden_size], seed=seed + 1),
-            _random_tensor('B', [num_directions, 6 * hidden_size], seed=seed + 2),
-        ],
+        initializer=initializer,
     )
     return _model(graph, opset=14, ir_version=7)
 
@@ -1600,6 +1607,16 @@ def make_GRUBidirectionalSequence():
 
 def make_GRUBidirectionalLinearBeforeReset():
     return _gru_model('GRUBidirectionalLinearBeforeReset', 3, 'bidirectional', 1, seed=220)
+
+
+def make_GRUBidirectionalInitialH():
+    return _gru_model('GRUBidirectionalInitialH', 3, 'bidirectional', 0, seed=230, initial_h=True)
+
+
+def make_GRUBidirectionalInitialHLinearBeforeReset():
+    return _gru_model(
+        'GRUBidirectionalInitialHLinearBeforeReset', 3, 'bidirectional', 1, seed=240, initial_h=True
+    )
 
 
 def make_Gather2d():
@@ -5999,6 +6016,8 @@ MODELS = {
     "GRUSequence": make_GRUSequence,
     "GRUBidirectionalSequence": make_GRUBidirectionalSequence,
     "GRUBidirectionalLinearBeforeReset": make_GRUBidirectionalLinearBeforeReset,
+    "GRUBidirectionalInitialH": make_GRUBidirectionalInitialH,
+    "GRUBidirectionalInitialHLinearBeforeReset": make_GRUBidirectionalInitialHLinearBeforeReset,
     "Gather2d": make_Gather2d,
     "GatherAxis0": make_GatherAxis0,
     "GatherAxis1": make_GatherAxis1,
@@ -6833,6 +6852,8 @@ TEST_INPUTS = {
     "GRUSequence": [rand_f32(60, (4, 2, 3))],
     "GRUBidirectionalSequence": [rand_f32(61, (3, 2, 3))],
     "GRUBidirectionalLinearBeforeReset": [rand_f32(62, (3, 2, 3))],
+    "GRUBidirectionalInitialH": [rand_f32(63, (3, 2, 3))],
+    "GRUBidirectionalInitialHLinearBeforeReset": [rand_f32(64, (3, 2, 3))],
     "Gather2d": [f32(np.arange(0.0, 9.0), (3, 3))],
     "GatherAxis0": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
     "GatherAxis1": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
@@ -7798,6 +7819,8 @@ EXPECTED_OVERRIDES = {
     "GRUBidirectional": _recurrent_reference,
     "GRUBidirectionalSequence": _recurrent_reference,
     "GRUBidirectionalLinearBeforeReset": _recurrent_reference,
+    "GRUBidirectionalInitialH": _recurrent_reference,
+    "GRUBidirectionalInitialHLinearBeforeReset": _recurrent_reference,
     "LSTMBidirectional": _recurrent_reference,
     "RNNBidirectional": _recurrent_reference,
     "RNNBidirectionalBatchwise": _recurrent_reference,

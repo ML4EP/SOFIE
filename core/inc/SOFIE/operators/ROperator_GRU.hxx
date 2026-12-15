@@ -554,6 +554,8 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
              << batch_size * fAttrHiddenSize << ";\n";
       }
       size_t size = batch_size * fAttrHiddenSize;
+      // initial_h holds the initial hidden state of each direction one after the other
+      size_t initial_h_offset = direction * size;
       out << "if (seq == 0) {\n";
       if (!fNInitial_h.empty()) {
          if (direction == 0) {
@@ -573,13 +575,15 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
                size_t rz_offset = 3 * fAttrHiddenSize * fAttrHiddenSize;
                out << "BLAS::sgemm_(&" << OpName << "_transB, &" << OpName << "_transA, &" << OpName
                    << "_n, &m2, &" << OpName << "_n, &" << OpName << "_alpha, tensor_" << fNR << " + " << rz_offset
-                   << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state, &" << OpName << "_n, &" << OpName
-                   << "_alpha, " << OpName << "_update_gate + offset, &" << OpName << "_n);\n";
+                   << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state + " << initial_h_offset << ", &"
+                   << OpName << "_n, &" << OpName << "_alpha, " << OpName << "_update_gate + offset, &" << OpName
+                   << "_n);\n";
                size_t rr_offset = 4 * fAttrHiddenSize * fAttrHiddenSize;
                out << "BLAS::sgemm_(&" << OpName << "_transB, &" << OpName << "_transA, &" << OpName
                    << "_n, &m2, &" << OpName << "_n, &" << OpName << "_alpha, tensor_" << fNR << " + " << rr_offset
-                   << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state, &" << OpName << "_n, &" << OpName
-                   << "_alpha, " << OpName << "_reset_gate + offset, &" << OpName << "_n);\n";
+                   << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state + " << initial_h_offset << ", &"
+                   << OpName << "_n, &" << OpName << "_alpha, " << OpName << "_reset_gate + offset, &" << OpName
+                   << "_n);\n";
             }
          }
       }
@@ -744,7 +748,7 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
          if (!fNInitial_h.empty()) {
             out << "for (size_t i = 0; i < " << size << "; i++) {\n";
             out << OpName << "_feedback[i] = " << OpName << "_reset_gate[i + offset] * "
-                << OpName << "_initial_hidden_state[i];\n";
+                << OpName << "_initial_hidden_state[i + " << initial_h_offset << "];\n";
             out << "}\n";
          } else {
             // without initial_h the initial hidden state is zero
@@ -785,8 +789,9 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
          if (!fNInitial_h.empty()) {
             out << "BLAS::sgemm_(&" << OpName << "_transB, &" << OpName << "_transA, &" << OpName
                 << "_n, &" << OpName << "_m2, &" << OpName << "_n, &" << OpName << "_alpha, tensor_" << fNR << " + "
-                << rh_offset << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state, &" << OpName << "_n, &"
-                << OpName << "_beta, " << OpName << "_feedback, &" << OpName << "_n);\n";
+                << rh_offset << ", &" << OpName << "_n, " << OpName << "_initial_hidden_state + " << initial_h_offset
+                << ", &" << OpName << "_n, &" << OpName << "_beta, " << OpName << "_feedback, &" << OpName
+                << "_n);\n";
          } else {
             // without initial_h the initial hidden state is zero
             out << "for (size_t i = 0; i < " << size << "; i++) {\n";
@@ -914,7 +919,8 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
       if (!fNInitial_h.empty()) {
          out << "for (size_t i = 0; i < " << size << "; i++) {\n";
          out << OpName << "_hidden_state[i + offset] += " << OpName
-             << "_update_gate[i + offset] * " << OpName << "_initial_hidden_state[i];\n";
+             << "_update_gate[i + offset] * " << OpName << "_initial_hidden_state[i + " << initial_h_offset
+             << "];\n";
          out << "}\n";
       }
       out << "} else {\n";
