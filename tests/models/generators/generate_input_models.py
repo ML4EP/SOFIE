@@ -1558,6 +1558,42 @@ def make_GRUSeqLength():
     return _model(graph, opset=14, ir_version=7)
 
 
+def _gru_model(name, seq_length, direction, linear_before_reset, seed):
+    # Small random weights keep the gates away from saturation, so every
+    # term of the GRU equations changes the output.
+    num_directions = 2 if direction == 'bidirectional' else 1
+    batch_size, input_size, hidden_size = 2, 3, 4
+    nodes = [
+        helper.make_node(
+            'GRU',
+            ['X', 'W', 'R', 'B'],
+            ['Y', 'Y_h'],
+            direction=direction,
+            hidden_size=hidden_size,
+            linear_before_reset=linear_before_reset,
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        name,
+        inputs=[_vi('X', FLOAT, [seq_length, batch_size, input_size])],
+        outputs=[
+            _vi('Y', FLOAT, [seq_length, num_directions, batch_size, hidden_size]),
+            _vi('Y_h', FLOAT, [num_directions, batch_size, hidden_size]),
+        ],
+        initializer=[
+            _random_tensor('W', [num_directions, 3 * hidden_size, input_size], seed=seed),
+            _random_tensor('R', [num_directions, 3 * hidden_size, hidden_size], seed=seed + 1),
+            _random_tensor('B', [num_directions, 6 * hidden_size], seed=seed + 2),
+        ],
+    )
+    return _model(graph, opset=14, ir_version=7)
+
+
+def make_GRUSequence():
+    return _gru_model('GRUSequence', 4, 'forward', 0, seed=200)
+
+
 def make_Gather2d():
     nodes = [
         helper.make_node('Gather', ['X', 'I'], ['Y'], axis=0),
@@ -5952,6 +5988,7 @@ MODELS = {
     "GRUDefaults": make_GRUDefaults,
     "GRUInitialBias": make_GRUInitialBias,
     "GRUSeqLength": make_GRUSeqLength,
+    "GRUSequence": make_GRUSequence,
     "Gather2d": make_Gather2d,
     "GatherAxis0": make_GatherAxis0,
     "GatherAxis1": make_GatherAxis1,
@@ -6783,6 +6820,7 @@ TEST_INPUTS = {
     "GRUDefaults": [f32(np.arange(1.0, 7.0), (1, 3, 2))],
     "GRUInitialBias": [f32(np.arange(1.0, 10.0), (1, 3, 3))],
     "GRUSeqLength": [f32(np.arange(1.0, 19.0), (2, 3, 3))],
+    "GRUSequence": [rand_f32(60, (4, 2, 3))],
     "Gather2d": [f32(np.arange(0.0, 9.0), (3, 3))],
     "GatherAxis0": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
     "GatherAxis1": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],

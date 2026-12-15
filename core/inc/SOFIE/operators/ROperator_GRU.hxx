@@ -770,8 +770,8 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
                                : 3 * fAttrHiddenSize * fAttrHiddenSize + 2 * fAttrHiddenSize * fAttrHiddenSize;
          out << "BLAS::sgemm_(&" << OpName << "_transB, &" << OpName << "_transA, &" << OpName << "_n, &"
              << OpName << "_m2, &" << OpName << "_n, &" << OpName << "_alpha, tensor_" << fNR << " + " << rh_offset
-             << ", &" << OpName << "_n, " << OpName << "_feedback, &" << OpName << "_n, &" << OpName << "_beta, "
-             << OpName << "_feedback, &" << OpName << "_n);\n";
+             << ", &" << OpName << "_n, " << OpName << "_feedback, &" << OpName << "_n, &" << OpName << "_alpha, "
+             << OpName << "_hidden_gate + offset, &" << OpName << "_n);\n";
       } else {
          size_t rh_offset = (direction == 0)
                                ? 2 * fAttrHiddenSize * fAttrHiddenSize
@@ -811,10 +811,10 @@ auto ROperator_GRU<T>::Generate(std::string OpName) -> std::string
          out << "for (size_t i = 0; i < " << size << "; i++) {\n";
          out << OpName << "_feedback[i] *= " << OpName << "_reset_gate[i + offset];\n";
          out << "}\n";
+         out << "BLAS::saxpy_(&" << OpName << "_feedback_size, &" << OpName << "_alpha, " << OpName
+             << "_feedback, &" << OpName << "_incx, " << OpName << "_hidden_gate + offset, &" << OpName
+             << "_incy);\n";
       }
-
-      out << "BLAS::saxpy_(&" << OpName << "_feedback_size, &" << OpName << "_alpha, " << OpName
-          << "_feedback, &" << OpName << "_incx, " << OpName << "_hidden_gate + offset, &" << OpName << "_incy);\n";
 
       if (fAttrClip > .0) {
          out << "for (size_t i = offset; i < offset + " << size << "; i++) {\n";
