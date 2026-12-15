@@ -1558,6 +1558,67 @@ def make_GRUSeqLength():
     return _model(graph, opset=14, ir_version=7)
 
 
+def _gru_model(name, seq_length, direction, linear_before_reset, seed, initial_h=False):
+    # Small random weights keep the gates away from saturation, so every
+    # term of the GRU equations changes the output.
+    num_directions = 2 if direction == 'bidirectional' else 1
+    batch_size, input_size, hidden_size = 2, 3, 4
+    initializer = [
+        _random_tensor('W', [num_directions, 3 * hidden_size, input_size], seed=seed),
+        _random_tensor('R', [num_directions, 3 * hidden_size, hidden_size], seed=seed + 1),
+        _random_tensor('B', [num_directions, 6 * hidden_size], seed=seed + 2),
+    ]
+    inputs = ['X', 'W', 'R', 'B']
+    if initial_h:
+        initializer.append(
+            _random_tensor('initial_h', [num_directions, batch_size, hidden_size], seed=seed + 3)
+        )
+        inputs += ['', 'initial_h']
+    nodes = [
+        helper.make_node(
+            'GRU',
+            inputs,
+            ['Y', 'Y_h'],
+            direction=direction,
+            hidden_size=hidden_size,
+            linear_before_reset=linear_before_reset,
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        name,
+        inputs=[_vi('X', FLOAT, [seq_length, batch_size, input_size])],
+        outputs=[
+            _vi('Y', FLOAT, [seq_length, num_directions, batch_size, hidden_size]),
+            _vi('Y_h', FLOAT, [num_directions, batch_size, hidden_size]),
+        ],
+        initializer=initializer,
+    )
+    return _model(graph, opset=14, ir_version=7)
+
+
+def make_GRUSequence():
+    return _gru_model('GRUSequence', 4, 'forward', 0, seed=200)
+
+
+def make_GRUBidirectionalSequence():
+    return _gru_model('GRUBidirectionalSequence', 3, 'bidirectional', 0, seed=210)
+
+
+def make_GRUBidirectionalLinearBeforeReset():
+    return _gru_model('GRUBidirectionalLinearBeforeReset', 3, 'bidirectional', 1, seed=220)
+
+
+def make_GRUBidirectionalInitialH():
+    return _gru_model('GRUBidirectionalInitialH', 3, 'bidirectional', 0, seed=230, initial_h=True)
+
+
+def make_GRUBidirectionalInitialHLinearBeforeReset():
+    return _gru_model(
+        'GRUBidirectionalInitialHLinearBeforeReset', 3, 'bidirectional', 1, seed=240, initial_h=True
+    )
+
+
 def make_Gather2d():
     nodes = [
         helper.make_node('Gather', ['X', 'I'], ['Y'], axis=0),
@@ -5952,6 +6013,11 @@ MODELS = {
     "GRUDefaults": make_GRUDefaults,
     "GRUInitialBias": make_GRUInitialBias,
     "GRUSeqLength": make_GRUSeqLength,
+    "GRUSequence": make_GRUSequence,
+    "GRUBidirectionalSequence": make_GRUBidirectionalSequence,
+    "GRUBidirectionalLinearBeforeReset": make_GRUBidirectionalLinearBeforeReset,
+    "GRUBidirectionalInitialH": make_GRUBidirectionalInitialH,
+    "GRUBidirectionalInitialHLinearBeforeReset": make_GRUBidirectionalInitialHLinearBeforeReset,
     "Gather2d": make_Gather2d,
     "GatherAxis0": make_GatherAxis0,
     "GatherAxis1": make_GatherAxis1,
@@ -6783,6 +6849,11 @@ TEST_INPUTS = {
     "GRUDefaults": [f32(np.arange(1.0, 7.0), (1, 3, 2))],
     "GRUInitialBias": [f32(np.arange(1.0, 10.0), (1, 3, 3))],
     "GRUSeqLength": [f32(np.arange(1.0, 19.0), (2, 3, 3))],
+    "GRUSequence": [rand_f32(60, (4, 2, 3))],
+    "GRUBidirectionalSequence": [rand_f32(61, (3, 2, 3))],
+    "GRUBidirectionalLinearBeforeReset": [rand_f32(62, (3, 2, 3))],
+    "GRUBidirectionalInitialH": [rand_f32(63, (3, 2, 3))],
+    "GRUBidirectionalInitialHLinearBeforeReset": [rand_f32(64, (3, 2, 3))],
     "Gather2d": [f32(np.arange(0.0, 9.0), (3, 3))],
     "GatherAxis0": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
     "GatherAxis1": [f32(np.arange(0.0, 120.0), (5, 4, 3, 2))],
@@ -7746,6 +7817,10 @@ def _logsoftmax_reference(model, feeds):
 
 EXPECTED_OVERRIDES = {
     "GRUBidirectional": _recurrent_reference,
+    "GRUBidirectionalSequence": _recurrent_reference,
+    "GRUBidirectionalLinearBeforeReset": _recurrent_reference,
+    "GRUBidirectionalInitialH": _recurrent_reference,
+    "GRUBidirectionalInitialHLinearBeforeReset": _recurrent_reference,
     "LSTMBidirectional": _recurrent_reference,
     "RNNBidirectional": _recurrent_reference,
     "RNNBidirectionalBatchwise": _recurrent_reference,

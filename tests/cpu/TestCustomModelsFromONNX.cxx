@@ -922,6 +922,56 @@ TEST(ONNX, GRUSeqLength)
    expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
 }
 
+TEST(ONNX, GRUSequence)
+{
+   SofieReference ref = readReference("GRUSequence");
+
+   ASSERT_RUN(std::vector<std::vector<float>>, GRUSequence, ref.f32("input0"));
+
+   expectNear(output[0], ref.f32("output0"), DEFAULT_TOLERANCE);
+   expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, GRUBidirectionalSequence)
+{
+   SofieReference ref = readReference("GRUBidirectionalSequence");
+
+   ASSERT_RUN(std::vector<std::vector<float>>, GRUBidirectionalSequence, ref.f32("input0"));
+
+   expectNear(output[0], ref.f32("output0"), DEFAULT_TOLERANCE);
+   expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, GRUBidirectionalLinearBeforeReset)
+{
+   SofieReference ref = readReference("GRUBidirectionalLinearBeforeReset");
+
+   ASSERT_RUN(std::vector<std::vector<float>>, GRUBidirectionalLinearBeforeReset, ref.f32("input0"));
+
+   expectNear(output[0], ref.f32("output0"), DEFAULT_TOLERANCE);
+   expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, GRUBidirectionalInitialH)
+{
+   SofieReference ref = readReference("GRUBidirectionalInitialH");
+
+   ASSERT_RUN(std::vector<std::vector<float>>, GRUBidirectionalInitialH, ref.f32("input0"));
+
+   expectNear(output[0], ref.f32("output0"), DEFAULT_TOLERANCE);
+   expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, GRUBidirectionalInitialHLinearBeforeReset)
+{
+   SofieReference ref = readReference("GRUBidirectionalInitialHLinearBeforeReset");
+
+   ASSERT_RUN(std::vector<std::vector<float>>, GRUBidirectionalInitialHLinearBeforeReset, ref.f32("input0"));
+
+   expectNear(output[0], ref.f32("output0"), DEFAULT_TOLERANCE);
+   expectNear(output[1], ref.f32("output1"), DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, Softmax1d)
 {
    SofieReference ref = readReference("Softmax1d");
