@@ -1,6 +1,10 @@
 #include "SOFIE/RModelParser_ONNX.hxx"
 #include "SOFIE/operators/ROperator_Clip.hxx"
 #include "onnx.hxx"
+
+#include <limits>
+#include <memory>
+
 namespace SOFIE {
 
 ParserFuncSignature ParseClip = [](RModelParser_ONNX &parser,
@@ -40,25 +44,48 @@ ParserFuncSignature ParseClip = [](RModelParser_ONNX &parser,
       }
    }
 
+   // Before opset 11 the bounds are given by the min and max attributes instead of inputs
+   bool hasMinAttr = false;
+   bool hasMaxAttr = false;
+   float minAttr = 0;
+   float maxAttr = 0;
+   for (int i = 0; i < nodeproto.attribute_size(); i++) {
+      const std::string &attribute_name = nodeproto.attribute(i).name();
+      if (attribute_name == "min") {
+         minAttr = nodeproto.attribute(i).f();
+         hasMinAttr = true;
+      } else if (attribute_name == "max") {
+         maxAttr = nodeproto.attribute(i).f();
+         hasMaxAttr = true;
+      }
+   }
+
    std::unique_ptr<ROperator> op;
    std::string output_name = nodeproto.output(0);
 
+   auto makeClip = [&](auto typeTag) -> std::unique_ptr<ROperator> {
+      using T = decltype(typeTag);
+      if (hasMinAttr || hasMaxAttr) {
+         // a missing bound means no clipping on that side
+         T minVal = hasMinAttr ? static_cast<T>(minAttr) : std::numeric_limits<T>::lowest();
+         T maxVal = hasMaxAttr ? static_cast<T>(maxAttr) : std::numeric_limits<T>::max();
+         return std::make_unique<ROperator_Clip<T>>(nodeproto.input(0), output_name, minVal, maxVal);
+      }
+      return std::make_unique<ROperator_Clip<T>>(nodeproto.input(0), output_name, minName, maxName);
+   };
+
    switch (input_type) {
    case ETensorType::FLOAT:
-      op.reset(new ROperator_Clip<float>(
-         nodeproto.input(0), output_name, minName, maxName));
+      op = makeClip(float{});
       break;
    case ETensorType::DOUBLE:
-      op.reset(new ROperator_Clip<double>(
-         nodeproto.input(0), output_name, minName, maxName));
+      op = makeClip(double{});
       break;
    case ETensorType::INT32:
-      op.reset(new ROperator_Clip<int32_t>(
-         nodeproto.input(0), output_name, minName, maxName));
+      op = makeClip(int32_t{});
       break;
    case ETensorType::INT64:
-      op.reset(new ROperator_Clip<int64_t>(
-         nodeproto.input(0), output_name, minName, maxName));
+      op = makeClip(int64_t{});
       break;
    default:
       throw std::runtime_error(
