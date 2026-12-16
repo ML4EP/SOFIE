@@ -1986,6 +1986,28 @@ TEST(ONNX, ClipInt)
    expectEqual(output, correct_output);
 }
 
+TEST(ONNX, ClipOpset10)
+{
+   // min = 0 and max = 6 are given as attributes (opset < 11)
+   std::vector<float> input = {-3.0, 0.0, 2.5, 6.0, 9.0, -0.5};
+   std::vector<float> correct_output = {0.0, 0.0, 2.5, 6.0, 6.0, 0.0};
+
+   ASSERT_RUN(std::vector<float>, ClipOpset10, input);
+
+   expectNear(output, correct_output, DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ClipOpset10MaxOnly)
+{
+   // only the max = 6 attribute is given, so negative values are kept
+   std::vector<float> input = {-3.0, 0.0, 2.5, 6.0, 9.0, -0.5};
+   std::vector<float> correct_output = {-3.0, 0.0, 2.5, 6.0, 6.0, -0.5};
+
+   ASSERT_RUN(std::vector<float>, ClipOpset10MaxOnly, input);
+
+   expectNear(output, correct_output, DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, TanhDynShape)
 {
    SofieReference ref = readReference("TanhDynShape");
