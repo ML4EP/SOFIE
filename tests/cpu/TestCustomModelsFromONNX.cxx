@@ -602,6 +602,16 @@ TEST(ONNX, ReduceMean_kMiddle_DynShape)
    expectNear(output, correct_output, DEFAULT_TOLERANCE);
 }
 
+TEST(ONNX, Reshape_MinusOne_DynShape)
+{
+   std::vector<float> input(24);
+   std::iota(input.begin(), input.end(), 0.0f);
+
+   ASSERT_RUN_SESSION_ARGS(std::vector<float>, Reshape_MinusOne_DynShape, ("Reshape_MinusOne_DynShape_FromONNX.dat", 2), 2, input);
+
+   expectNear(output, input, DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, TopKLargestUnsorted)
 {
    std::vector<float> input({1, 6, 3, 2, 5, 4, 10, 40, 20, 60, 30, 50});

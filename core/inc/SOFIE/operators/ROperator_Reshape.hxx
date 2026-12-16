@@ -144,7 +144,7 @@ public:
                                                    [](unsigned char x) { return std::isspace(x); }), token.end());
                         if (token != tmp_length) {
                            if (IsInteger(token)) {
-                                 size_t il = static_cast<size_t>(std::stoi(input_length));
+                                 size_t il = static_cast<size_t>(std::stoi(token));
                                  size_t tl = static_cast<size_t>(std::stoi(tmp_length));
                                  if ((il % tl) == 0) {
                                  canSimplify = true;
