@@ -4,8 +4,10 @@
 #include "SOFIE/SOFIE_common.hxx"
 #include "SOFIE/ROperator.hxx"
 #include "SOFIE/RModel.hxx"
+#include "SOFIE/RQuantization.hxx"
 
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <algorithm>
 #include <stdexcept>
@@ -55,6 +57,15 @@ private:
 
    size_t fDim;   // dimension of the MaxPool
    bool fUseSession = false;
+   std::optional<QuantizationGrid> fInputGrid;
+   std::optional<QuantizationGrid> fFakeQuantGrid;
+   std::optional<QuantizationGrid> fCarrierGrid;
+
+   bool CanFuseQuantized() const
+   {
+      return (fPoolMode == MaxPool || fPoolMode == AveragePool) && fDim >= 1 && fDim <= 3 && !fShapeX.empty() &&
+             !fShapeY.empty() && ConvertShapeToLength(fShapeY) > 0;
+   }
 
 public:
 
@@ -234,6 +245,37 @@ public:
       // need cmath for INFINITY when using MaxPool
       if (fPoolMode == MaxPool) model.AddNeededStdLib("cmath");
 
+   }
+
+   bool CanFuseOutputOnGrid(EQuantizedOutputEmit mode) const override
+   {
+      return CanFuseQuantized() && (mode == EQuantizedOutputEmit::Snap || (!fFakeQuantGrid && !fCarrierGrid));
+   }
+
+   bool CanFuseDequantizedInput(const QuantizationGrid &grid) const override
+   {
+      return CanFuseQuantized() && IsPerTensorLoadDecodableGrid(grid);
+   }
+
+   bool FuseDequantizedInput(const std::string &from, const std::string &carrier,
+                             const QuantizationGrid &grid) override
+   {
+      if (!CanFuseDequantizedInput(grid) || fNX != from || fInputGrid)
+         return false;
+      fNX = carrier;
+      fInputGrid = grid;
+      fInputTensorNames[0] = carrier;
+      return true;
+   }
+
+   void FuseOutputOnGrid(const std::string &output, const QuantizationGrid &grid,
+                         EQuantizedOutputEmit mode) override
+   {
+      AdoptFusedOutputName(fNY, fOutputTensorNames, output, "Pool");
+      if (mode == EQuantizedOutputEmit::Snap)
+         fFakeQuantGrid = grid;
+      else
+         fCarrierGrid = grid;
    }
 
    std::string GenerateInitCode() override {
@@ -504,12 +546,15 @@ public:
          return s;
       };
       auto emitAccum = [&](const std::string & ind, const std::string & xidx) {
+         const std::string loadX =
+            fInputGrid ? "static_cast<T>(" + GridDecodeExpression("X[" + xidx + "]", *fInputGrid) + ")"
+                       : "X[" + xidx + "]";
          std::string s;
          if (isAvg) {
-            s += ind + "value += X[" + xidx + "];\n";
+            s += ind + "value += " + loadX + ";\n";
             if (runtimeCount) s += ind + "++count;\n";
          } else {
-            s += ind + "T xv = X[" + xidx + "];\n";
+            s += ind + "T xv = " + loadX + ";\n";
             s += ind + "if (xv > value) value = xv;\n";
          }
          return s;
@@ -524,12 +569,15 @@ public:
       std::stringstream op;
       op << "\n//------ " << (isAvg ? "AVGPOOL" : "MAXPOOL") << "_KERNEL_ALPAKA\n";
       op << SP << "struct " << kname << " {\n";
-      op << SP << SP << "template<typename TAcc, typename T>\n";
+      op << SP << SP << (fInputGrid ? "template<typename TAcc, typename TIn, typename TOut>\n"
+                                    : "template<typename TAcc, typename T, typename TOut>\n");
       op << SP << SP << "ALPAKA_FN_ACC void operator()(\n";
       op << SP << SP << SP << "TAcc const& acc,\n";
-      op << SP << SP << SP << "T const* __restrict__ X,\n";
-      op << SP << SP << SP << "T* __restrict__ Y,\n";
+      op << SP << SP << SP << (fInputGrid ? "TIn" : "T") << " const* __restrict__ X,\n";
+      op << SP << SP << SP << "TOut* __restrict__ Y,\n";
       op << SP << SP << SP << "std::size_t const totalOut) const {\n\n";
+      if (fInputGrid)
+         op << SP << SP << SP << "using T = float;\n";
 
       if (fDim == 1) {
          op << SP << SP << SP << "constexpr int H        = " << fShapeX[2]          << ";\n";
@@ -552,7 +600,7 @@ public:
          op << emitAccum(SP + SP + SP + SP + SP, "base + l");
          op << SP << SP << SP << SP << "}\n";
          op << emitFinal(SP + SP + SP + SP, "kh");
-         op << SP << SP << SP << SP << "Y[idx] = value;\n";
+         op << FusedStoreStatements("Y[idx]", "value", fCarrierGrid, fFakeQuantGrid, SP + SP + SP + SP);
          op << SP << SP << SP << "}\n";
       }
       else if (fDim == 2) {
@@ -586,7 +634,7 @@ public:
          op << SP << SP << SP << SP << SP << "}\n";
          op << SP << SP << SP << SP << "}\n";
          op << emitFinal(SP + SP + SP + SP, "kh * kw");
-         op << SP << SP << SP << SP << "Y[idx] = value;\n";
+         op << FusedStoreStatements("Y[idx]", "value", fCarrierGrid, fFakeQuantGrid, SP + SP + SP + SP);
          op << SP << SP << SP << "}\n";
       }
       else if (fDim == 3) {
@@ -630,7 +678,7 @@ public:
          op << SP << SP << SP << SP << SP << "}\n";
          op << SP << SP << SP << SP << "}\n";
          op << emitFinal(SP + SP + SP + SP, "kh * kw * kd");
-         op << SP << SP << SP << SP << "Y[idx] = value;\n";
+         op << FusedStoreStatements("Y[idx]", "value", fCarrierGrid, fFakeQuantGrid, SP + SP + SP + SP);
          op << SP << SP << SP << "}\n";
       }
       else {
