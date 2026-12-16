@@ -1889,6 +1889,24 @@ def emit_fp16_family():
     emit_fp16_gelu()
 
 
+def emit_quantized_reduce():
+    # Reductions fused by FusibleFloatHandler. Mirrored by TestQuantizationReduce.cxx.
+    emit21("QDQ_ReduceMean",
+           [node("QuantizeLinear", ["x", "scale", "zero"], ["x_q"]),
+            node("DequantizeLinear", ["x_q", "scale", "zero"], ["x_dq"]),
+            node("ReduceMean", ["x_dq", "axes"], ["y_f"], keepdims=1),
+            node("QuantizeLinear", ["y_f", "scale", "zero"], ["y_q"]),
+            node("DequantizeLinear", ["y_q", "scale", "zero"], ["y"])],
+           [vi("x", F32, [4, 8])], [vi("y", F32, [4, 1])],
+           [scalar_f("scale", 0.125), scalar_i8("zero", 0),
+            from_values("axes", np.int64, [1], [1])])
+
+    emit21("FP16_ReduceL2",
+           [cast("x", "x16", F16), node("ReduceL2", ["x16", "axes"], ["r"], keepdims=1), cast("r", "y", F32)],
+           [vi("x", F32, [4, 8])], [vi("y", F32, [4, 1])],
+           [from_values("axes", np.int64, [1], [1])])
+
+
 def main():
     emit_depthwise_conv()
     emit_asymmetric_conv()
@@ -1947,6 +1965,7 @@ def main():
     emit_qdq_gather(per_channel=False)
     emit_qdq_gather(per_channel=True)
     emit_fp16_family()
+    emit_quantized_reduce()
 
 
 if __name__ == "__main__":
