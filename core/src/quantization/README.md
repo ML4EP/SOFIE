@@ -98,7 +98,7 @@ hardware conversions instead (fp16: `cvt.f32.f16`, `cvt.rn.f16.f32`; E4M3 on com
 8.9 and newer: `cvt.rn.f16x2.e4m3x2`, `cvt.rn.satfinite.e4m3x2.f32`), which give the same values.
 On an RTX 5060 Ti they are about 60x (fp16) and 49x (E4M3) faster than the portable path, which
 leaves a conversion kernel memory-bound. Define `SOFIE_QUANT_CODEC_PORTABLE` to force the
-portable path. Softmax, BasicBinary and LayerNormalization decode E4M3 and fp16 operands at their
+portable path. Softmax, BasicBinary, LayerNormalization and Reduce decode carrier operands at their
 load, so no separate decode kernel or float copy runs in front of them.
 
 ### Grid vs. form
@@ -143,7 +143,7 @@ Registered handlers (`handlers/RQuantization_HandlerRegistry.cxx`):
 | `ValuePreservingHandler` (codes) | Reshape/Flatten/Squeeze/Unsqueeze, Transpose | the same operator on codes |
 | `ValuePreservingHandler` | Identity | grid annotation only |
 | `GridPreservingHandler` | Relu, Clip | float; absorbable into an arithmetic epilogue |
-| `FusibleFloatHandler` | Softmax, LayerNormalization | the float operator decoding its input / encoding its output in place |
+| `FusibleFloatHandler` | Softmax, LayerNormalization, ReduceSum/Mean/Max/Prod/L2/SumSquare | the float operator decoding its input / encoding its output in place |
 | `DenseLinearHandler` | Gemm (and MatMul, parsed as Gemm) | `ROperator_QuantizedDenseLinear` (sofieBLAS int8 / fp8 matmul) |
 | `ConvHandler` | Conv (1D/2D, NCHW, groups) | `ROperator_QuantizedConv` (im2col + sofieBLAS, or a direct kernel) |
 | `ElementwiseHandler` | Add, Sub, Mul, Div | `ROperator_QuantizedElementwise` |
@@ -233,8 +233,8 @@ bit width:
    grids already store int8 values and would only need `SelectGemmFamily` widened.
 
 Core float operators that decode a carrier at their load declare which grids they accept in
-`CanFuseDequantizedInput(grid)` (today per-tensor E4M3), so adding integer decode to one of them
-is local to that operator.
+`CanFuseDequantizedInput(grid)` (per-tensor E4M3/fp16 on Softmax/LayerNormalization, and any
+per-tensor kernel grid including integers on Reduce).
 
 **A new float encoding.** Add an `EQuantEncoding` value and its `QuantCodec` functions (keep
 them `SOFIE_QUANT_CODEC_FN`, each in its own `#ifndef SOFIE_QUANT_CODEC_<Name>` guard, which is
