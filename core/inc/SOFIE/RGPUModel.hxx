@@ -10,12 +10,12 @@ namespace SOFIE {
 
 class RGPUModel {
 public:
-   enum class Backend { CUDA, HIP };
+   enum class Backend { CUDA, HIP, CPU };
    enum class Precision { Float32, Float16 };
    struct CompileOptions {
       Backend backend = Backend::CUDA;
-      std::string compiler;
-      std::string architecture;
+      std::string compiler; // nvcc / hipcc / host C++20 compiler (CPU), empty: found in PATH by SOFIE
+      std::string architecture; // CUDA / HIP architecture, not used by the CPU backend
    };
    class Session;
 
@@ -25,6 +25,7 @@ public:
    Precision GetPrecision() const { return fPrecision; }
    static constexpr std::size_t WorkspaceAlignment() { return 256; }
    void Compile(const CompileOptions &options);
+   // stream: native CUDA / HIP stream, ignored by the CPU backend (serial accelerator, synchronous execution)
    std::unique_ptr<Session> CreateSession(void *stream, int device, std::size_t maxBatch) const;
 
 private:

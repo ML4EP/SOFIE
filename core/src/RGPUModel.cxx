@@ -93,9 +93,10 @@ void RGPUModel::Compile(const CompileOptions &options)
 {
    if (fProgram)
       throw std::logic_error("SOFIE GPU model is already compiled");
-   if (options.backend != Backend::CUDA && options.backend != Backend::HIP)
-      throw std::invalid_argument("Unsupported SOFIE GPU backend");
-   if (options.architecture.empty() || options.architecture.find_first_not_of(
+   if (options.backend != Backend::CUDA && options.backend != Backend::HIP && options.backend != Backend::CPU)
+      throw std::invalid_argument("Unsupported SOFIE backend");
+   const bool cpu = options.backend == Backend::CPU;
+   if ((!cpu && options.architecture.empty()) || options.architecture.find_first_not_of(
           "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:+-") != std::string::npos)
       throw std::invalid_argument("SOFIE GPU requires a CUDA/HIP architecture");
    fModel.SetFilename("RuntimeModel");
@@ -103,14 +104,29 @@ void RGPUModel::Compile(const CompileOptions &options)
    fModel.GenerateGPU_ALPAKA(Options::kNoWeightFile);
    const bool hip = options.backend == Backend::HIP;
    const std::string api = hip ? "hip" : "cuda";
+   std::string generated = fModel.ReturnGenerated();
+   if (cpu && generated.find("sofieBLAS<tagAcc>") == std::string::npos) {
+      // the native host GEMM is used: do not require the CPU BLAS headers of sofieBLAS
+      const std::string include = "#include <sofieBLAS/sofieBLAS.hpp>\n";
+      if (const auto position = generated.find(include); position != std::string::npos)
+         generated.erase(position, include.size());
+   }
    const std::string valueType = fPrecision == Precision::Float16 ? "SOFIE::Float16" : "float";
    const std::string viewSuffix = fPrecision == Precision::Float16 ? "H1D" : "F1D";
    std::ostringstream source;
-   source << fModel.ReturnGenerated();
-   source << "\nusing Generated = SOFIE_RuntimeModel::Session<alpaka::" << (hip ? "TagGpuHipRt" : "TagGpuCudaRt") << ">;\n";
-   source << "struct RuntimeSession {\nint device;\nGenerated::QueueAcc queue;\nGenerated model;\n"
-          << "RuntimeSession(void* stream, int dev, size_t capacity) : device(dev), queue(static_cast<"
-          << api << "Stream_t>(stream)), model(queue, \"\"" << (fBatchParam.empty() ? "" : ", capacity") << ") {}\n};\n";
+   source << generated;
+   if (cpu) {
+      // serial CPU accelerator: the session owns a blocking queue, there is no device and no stream
+      source << "\nusing Generated = SOFIE_RuntimeModel::Session<alpaka::TagCpuSerial>;\n";
+      source << "struct RuntimeSession {\nint device;\nGenerated model;\nGenerated::QueueAcc& queue = model.queue;\n"
+             << "RuntimeSession(void*, int dev, size_t capacity) : device(dev), model(\"\""
+             << (fBatchParam.empty() ? "" : ", capacity") << ") {}\n};\n";
+   } else {
+      source << "\nusing Generated = SOFIE_RuntimeModel::Session<alpaka::" << (hip ? "TagGpuHipRt" : "TagGpuCudaRt") << ">;\n";
+      source << "struct RuntimeSession {\nint device;\nGenerated::QueueAcc queue;\nGenerated model;\n"
+             << "RuntimeSession(void* stream, int dev, size_t capacity) : device(dev), queue(static_cast<"
+             << api << "Stream_t>(stream)), model(queue, \"\"" << (fBatchParam.empty() ? "" : ", capacity") << ") {}\n};\n";
+   }
    source << R"cpp(
 template<class Action> const char* Guard(Action action) {
    static thread_local std::string error;
@@ -119,9 +135,12 @@ template<class Action> const char* Guard(Action action) {
    catch (...) { error = "unknown generated model error"; return error.c_str(); }
 }
 )cpp";
-   source << "void CheckDevice(int expected) { int device = -1; auto status = " << api
-          << "GetDevice(&device); if (status != " << api << "Success) throw std::runtime_error(" << api
-          << "GetErrorString(status)); if (device != expected) throw std::runtime_error(\"wrong active GPU device\"); }\n";
+   if (cpu)
+      source << "void CheckDevice(int) {}\n";
+   else
+      source << "void CheckDevice(int expected) { int device = -1; auto status = " << api
+             << "GetDevice(&device); if (status != " << api << "Success) throw std::runtime_error(" << api
+             << "GetErrorString(status)); if (device != expected) throw std::runtime_error(\"wrong active GPU device\"); }\n";
    source << "extern \"C\" const char* sofie_create(void* stream, int device, size_t capacity, void** result, size_t* bytes) {\n"
           << "return Guard([&] { CheckDevice(device); auto session = std::make_unique<RuntimeSession>(stream, device, capacity); "
           << "*bytes = session->model.GetWorkspaceSize(); *result = session.release(); }); }\n";
@@ -136,7 +155,8 @@ template<class Action> const char* Guard(Action action) {
           << "alpaka::memcpy(session.queue, outputView, session.model.deviceBuf_"
           << fModel.ResolveAliasTensor(fModel.GetOutputTensorNames().front())
           << ", Generated::Ext1D::all(batch * " << fOutputSize << "));\n"
-          << "auto status = " << api << "GetLastError(); if (status != " << api << "Success) throw std::runtime_error(" << api << "GetErrorString(status));\n}); }\n";
+          << (cpu ? "alpaka::wait(session.queue);\n" : "auto status = " + api + "GetLastError(); if (status != " + api + "Success) throw std::runtime_error(" + api + "GetErrorString(status));\n")
+          << "}); }\n";
 
    std::string pattern = (std::filesystem::temp_directory_path() / "sofie-alpaka-XXXXXX").string();
    if (!mkdtemp(pattern.data()))
@@ -145,7 +165,7 @@ template<class Action> const char* Guard(Action action) {
       std::filesystem::path path;
       ~Directory() { std::error_code error; std::filesystem::remove_all(path, error); }
    } directory{pattern};
-   const auto input = directory.path / "model.cu";
+   const auto input = directory.path / (cpu ? "model.cpp" : "model.cu");
    const auto library = directory.path / "model.so";
    const auto log = directory.path / "compiler.log";
    {
@@ -154,12 +174,14 @@ template<class Action> const char* Guard(Action action) {
       if (!file)
          throw std::runtime_error("Cannot write SOFIE generated source");
    }
-   std::vector<std::string> arguments{options.compiler.empty() ? (hip ? "hipcc" : "nvcc") : options.compiler,
-      "-std=c++20", "-O2", "-shared",
+   std::vector<std::string> arguments{options.compiler.empty() ? (cpu ? "g++" : hip ? "hipcc" : "nvcc") : options.compiler,
+      "-std=c++20", cpu ? "-O3" : "-O2", "-shared",
       IncludePath("SOFIE_ROOT", SOFIE_RUNTIME_INCLUDE_DIR),
       IncludePath("ALPAKA_ROOT", SOFIE_ALPAKA_INCLUDE_DIR),
       IncludePath("SOFIEBLAS_ROOT", SOFIE_BLAS_INCLUDE_DIR)};
-   if (hip) {
+   if (cpu) {
+      arguments.insert(arguments.end(), {"-fPIC", "-DALPAKA_ACC_CPU_B_SEQ_T_SEQ_ENABLED", "-pthread"});
+   } else if (hip) {
       arguments.insert(arguments.end(), {"-x", "hip", "-fPIC", "--offload-arch=" + options.architecture,
          "-DALPAKA_ACC_GPU_HIP_ENABLED", "-lhipblaslt", "-lhipblas"});
    } else {

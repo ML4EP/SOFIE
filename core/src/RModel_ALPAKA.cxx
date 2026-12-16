@@ -1147,7 +1147,12 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
     fGC += "using Dim = alpaka::DimInt<1>;\n";
     fGC += "using Acc = alpaka::TagToAcc<tagAcc, Dim, Idx>;\n";
     fGC += "using DevAcc = alpaka::Dev<Acc>;\n\n";
+    fGC += "// the CPU accelerators run the kernels and the native BLAS on the host: the queue must be blocking to keep the order\n";
+    fGC += "#if defined(ALPAKA_ACC_GPU_CUDA_ENABLED) || defined(ALPAKA_ACC_GPU_HIP_ENABLED)\n";
     fGC += "using QueueProperty = alpaka::NonBlocking;\n";
+    fGC += "#else\n";
+    fGC += "using QueueProperty = alpaka::Blocking;\n";
+    fGC += "#endif\n";
     fGC += "using QueueAcc = alpaka::Queue<Acc, QueueProperty>;\n\n";
     fGC += "using BufH1D = alpaka::Buf<Acc, SOFIE::Float16, Dim, Idx>;\n";
     fGC += "using ViewH1D = alpaka::ViewPlainPtr<DevAcc, SOFIE::Float16, Dim, Idx>;\n";

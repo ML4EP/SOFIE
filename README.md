@@ -152,6 +152,9 @@ architectures:
   progress.
 - **CPU** — a serial CPU alpaka backend (`alpaka::TagCpuSerial`) is available as a
   fallback for debugging and portability testing.
+  `RGPUModel` can compile a model for it at runtime with `Backend::CPU` (host C++20 compiler,
+  FP32 and FP16). The CPU accelerators run one thread per block, so operators with kernels that
+  need several threads per block (softmax, reductions, normalizations, ...) are not supported there.
 
 ---
 

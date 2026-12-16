@@ -128,10 +128,16 @@ void RModel_Base::GenerateHeaderInfo_GPU_ALPAKA(std::string& hgname) {
 
     fGC += "\n// one-dimensional alpaka dimension\n";
     fGC += "using Dim1D = alpaka::DimInt<1>;\n";
+    fGC += "// default number of threads per block: the CPU accelerators run one thread per block\n";
+    fGC += "#if defined(ALPAKA_ACC_GPU_CUDA_ENABLED) || defined(ALPAKA_ACC_GPU_HIP_ENABLED)\n";
+    fGC += "inline constexpr std::size_t sofie_default_block_size = 256;\n";
+    fGC += "#else\n";
+    fGC += "inline constexpr std::size_t sofie_default_block_size = 1;\n";
+    fGC += "#endif\n";
     fGC += "// work division covering numElems elements with blocks of blockSz threads\n";
     fGC += "template<typename TDim, typename TIdx>\n";
     fGC += "inline alpaka::WorkDivMembers<TDim, TIdx> sofie_workdiv(\n";
-    fGC += "alpaka::Vec<TDim, TIdx> const& numElems, TIdx blockSz = TIdx{256})\n{\n";
+    fGC += "alpaka::Vec<TDim, TIdx> const& numElems, TIdx blockSz = static_cast<TIdx>(sofie_default_block_size))\n{\n";
 
     fGC += "auto const numBlocks = alpaka::Vec<TDim, TIdx>::all(\n";
     fGC += "std::max(TIdx{1}, (numElems[0] + blockSz - TIdx{1}) / blockSz));\n";
