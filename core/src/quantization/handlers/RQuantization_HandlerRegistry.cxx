@@ -8,6 +8,7 @@
 #include "SOFIE/ROperator_Gemm.hxx"
 #include "SOFIE/ROperator_Identity.hxx"
 #include "SOFIE/ROperator_LayerNormalization.hxx"
+#include "SOFIE/ROperator_Reduce.hxx"
 #include "SOFIE/ROperator_Relu.hxx"
 #include "SOFIE/ROperator_Reshape.hxx"
 #include "SOFIE/ROperator_Softmax.hxx"
@@ -39,10 +40,16 @@ const QuantOpHandlerRegistry &QuantOpHandlerRegistry::Default()
       r.Register<ROperator_Relu<float>>(keepsGrid);
       r.Register<ROperator_Clip<float>>(keepsGrid);
 
-      // Float operators that decode an E4M3 operand at their load or encode at their store.
+      // Float operators that decode a carrier operand at their load or encode at their store.
       auto fusible = std::make_shared<FusibleFloatHandler>();
       r.Register<ROperator_Softmax>(fusible);
       r.Register<ROperator_LayerNormalization<float>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceMean>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceSum>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceSumSquare>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceProd>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceL2>>(fusible);
+      r.Register<ROperator_Reduce<float, EReduceOpMode::ReduceMax>>(fusible);
 
       // Arithmetic families, lowered to quantized operators.
       r.Register<ROperator_Gemm<float>>(std::make_shared<DenseLinearHandler>());

@@ -4,8 +4,10 @@
 #include "SOFIE/SOFIE_common.hxx"
 #include "SOFIE/ROperator.hxx"
 #include "SOFIE/RModel.hxx"
+#include "SOFIE/RQuantization.hxx"
 
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <algorithm>
 #include <stdexcept>
@@ -31,6 +33,15 @@ private:
     std::vector<size_t> fShapeX;
     std::vector<size_t> fShapeY;
     std::vector<size_t> fShapeYNotPruned; // needed for fKeepdims=0
+    std::optional<QuantizationGrid> fInputGrid;
+    std::optional<QuantizationGrid> fFakeQuantGrid;
+    std::optional<QuantizationGrid> fCarrierGrid;
+
+    bool CanFuseQuantized() const
+    {
+       return !fShapeX.empty() && !fShapeY.empty() && ConvertShapeToLength(fShapeX) > 0 &&
+              ConvertShapeToLength(fShapeY) > 0;
+    }
 
 
 public:
@@ -127,6 +138,37 @@ public:
          std::cout << Name() << " : " << fNX << " -> " << fNY << " shape " << ConvertShapeToString(fShapeY) << std::endl;
       }
       model.AddNeededStdLib("algorithm");
+   }
+
+   bool CanFuseOutputOnGrid(EQuantizedOutputEmit mode) const override
+   {
+      return CanFuseQuantized() && (mode == EQuantizedOutputEmit::Snap || (!fFakeQuantGrid && !fCarrierGrid));
+   }
+
+   bool CanFuseDequantizedInput(const QuantizationGrid &grid) const override
+   {
+      return CanFuseQuantized() && IsPerTensorLoadDecodableGrid(grid);
+   }
+
+   bool FuseDequantizedInput(const std::string &from, const std::string &carrier,
+                             const QuantizationGrid &grid) override
+   {
+      if (!CanFuseDequantizedInput(grid) || fNX != from || fInputGrid)
+         return false;
+      fNX = carrier;
+      fInputGrid = grid;
+      fInputTensorNames[0] = carrier;
+      return true;
+   }
+
+   void FuseOutputOnGrid(const std::string &output, const QuantizationGrid &grid,
+                         EQuantizedOutputEmit mode) override
+   {
+      AdoptFusedOutputName(fNY, fOutputTensorNames, output, "Reduce");
+      if (mode == EQuantizedOutputEmit::Snap)
+         fFakeQuantGrid = grid;
+      else
+         fCarrierGrid = grid;
    }
 
    std::string Generate(std::string opName) override {
@@ -338,13 +380,16 @@ public:
       std::string op;
       op  = "\n//------ " + Name() + "_KERNEL_ALPAKA (block parallel reduction)\n";
       op += SP + "struct " + kname + " {\n";
-      op += SP + SP + "template<typename TAcc, typename T>\n";
+      op += SP + SP + std::string(fInputGrid ? "template<typename TAcc, typename TIn, typename TOut>\n"
+                                             : "template<typename TAcc, typename T, typename TOut>\n");
       op += SP + SP + "ALPAKA_FN_ACC void operator()(\n";
       op += SP + SP + SP + "TAcc const& acc,\n";
-      op += SP + SP + SP + "T const* __restrict__ input,\n";
-      op += SP + SP + SP + "T* __restrict__ output,\n";
+      op += SP + SP + SP + std::string(fInputGrid ? "TIn" : "T") + " const* __restrict__ input,\n";
+      op += SP + SP + SP + "TOut* __restrict__ output,\n";
       op += SP + SP + SP + "std::size_t const reducedLength,\n";
       op += SP + SP + SP + "std::size_t const outputLength) const {\n\n";
+      if (fInputGrid)
+         op += SP + SP + SP + "using T = float;\n\n";
 
       // ---- shared memory (fixed 256 slots, matches block size) ----
       op += SP + SP + SP + "auto& shmem = alpaka::declareSharedVar<T[256], __COUNTER__>(acc);\n\n";
@@ -391,14 +436,17 @@ public:
       }
 
       // Partial accumulation step.
+      const std::string loadX =
+         fInputGrid ? "static_cast<T>(" + GridDecodeExpression("input[in_idx]", *fInputGrid) + ")" : "input[in_idx]";
+      op += SP + SP + SP + SP + "T const in_val = " + loadX + ";\n";
       if (Op == ReduceProd)
-         op += SP + SP + SP + SP + "partial *= input[in_idx];\n";
+         op += SP + SP + SP + SP + "partial *= in_val;\n";
       else if (Op == ReduceSum || Op == ReduceMean)
-         op += SP + SP + SP + SP + "partial += input[in_idx];\n";
+         op += SP + SP + SP + SP + "partial += in_val;\n";
       else if (Op == ReduceSumSquare || Op == ReduceL2)
-         op += SP + SP + SP + SP + "partial += input[in_idx] * input[in_idx];\n";
+         op += SP + SP + SP + SP + "partial += in_val * in_val;\n";
       else if (Op == ReduceMax)
-         op += SP + SP + SP + SP + "if (input[in_idx] > partial) partial = input[in_idx];\n";
+         op += SP + SP + SP + SP + "if (in_val > partial) partial = in_val;\n";
 
       op += SP + SP + SP + "}\n\n"; // end thread-stride loop
 
@@ -426,7 +474,7 @@ public:
          op += SP + SP + SP + SP + "result /= static_cast<T>(" + std::to_string(reducedLength) + "u);\n";
       else if (Op == ReduceL2)
          op += SP + SP + SP + SP + "result = std::sqrt(result);\n";
-      op += SP + SP + SP + SP + "output[out_idx] = result;\n";
+      op += FusedStoreStatements("output[out_idx]", "result", fCarrierGrid, fFakeQuantGrid, SP + SP + SP + SP);
       op += SP + SP + SP + "}\n";
 
       op += SP + SP + "}\n"; // end operator()
