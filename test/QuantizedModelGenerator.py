@@ -1889,6 +1889,27 @@ def emit_fp16_family():
     emit_fp16_gelu()
 
 
+def emit_quantized_pool():
+    # Pooling fused by FusibleFloatHandler. Mirrored by TestQuantizationPool.cxx.
+    emit_qdq("QDQ_MaxPool",
+             [node("QuantizeLinear", ["x", "scale", "zero"], ["x_q"]),
+              node("DequantizeLinear", ["x_q", "scale", "zero"], ["x_dq"]),
+              node("MaxPool", ["x_dq"], ["y_f"], kernel_shape=[2, 2], strides=[2, 2]),
+              node("QuantizeLinear", ["y_f", "scale", "zero"], ["y_q"]),
+              node("DequantizeLinear", ["y_q", "scale", "zero"], ["y"])],
+             [vi("x", F32, [2, 4, 4, 4])], [vi("y", F32, [2, 4, 2, 2])],
+             [scalar_f("scale", 0.25), scalar_i8("zero", 0)])
+
+    emit_qdq("QDQ_GlobalAvgPool",
+             [node("QuantizeLinear", ["x", "scale", "zero"], ["x_q"]),
+              node("DequantizeLinear", ["x_q", "scale", "zero"], ["x_dq"]),
+              node("GlobalAveragePool", ["x_dq"], ["y_f"]),
+              node("QuantizeLinear", ["y_f", "scale", "zero"], ["y_q"]),
+              node("DequantizeLinear", ["y_q", "scale", "zero"], ["y"])],
+             [vi("x", F32, [2, 4, 2, 2])], [vi("y", F32, [2, 4, 1, 1])],
+             [scalar_f("scale", 0.25), scalar_i8("zero", 0)])
+
+
 def main():
     emit_depthwise_conv()
     emit_asymmetric_conv()
@@ -1947,6 +1968,7 @@ def main():
     emit_qdq_gather(per_channel=False)
     emit_qdq_gather(per_channel=True)
     emit_fp16_family()
+    emit_quantized_pool()
 
 
 if __name__ == "__main__":
