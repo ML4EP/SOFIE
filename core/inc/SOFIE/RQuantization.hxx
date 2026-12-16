@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -77,6 +78,14 @@ inline bool IsPerTensorLoadDecodableFloatGrid(const QuantizationGrid &grid)
           grid.granularity == EQuantizationGranularity::PerTensor && grid.zeroPoint == 0 && grid.scale > 0.0;
 }
 
+// Returns true for any per-tensor grid with a codec (Integer, E4M3, or fp16).
+inline bool IsPerTensorLoadDecodableGrid(const QuantizationGrid &grid)
+{
+   if (grid.granularity != EQuantizationGranularity::PerTensor || !(grid.scale > 0.0))
+      return false;
+   return grid.kind == EQuantizationGridKind::Integer || IsPerTensorLoadDecodableFloatGrid(grid);
+}
+
 // Element count above which a folded quantization constant goes to the weight file; scale
 // scalars, zero points and per-channel parameters fall below it and are embedded.
 inline constexpr std::size_t kQuantizedFoldedConstantEmbedMaxLength = 4096;
@@ -122,6 +131,15 @@ inline std::string FloatGridDecodeExpression(const std::string &codeExpr, const 
    return "SOFIE::QuantCodec::DecodeE4M3(static_cast<std::uint8_t>(" + codeExpr + "))";
 }
 
+// Returns the scaled decode of any load-decodable per-tensor grid's code.
+inline std::string GridDecodeExpression(const std::string &codeExpr, const QuantizationGrid &grid)
+{
+   if (grid.kind == EQuantizationGridKind::Integer)
+      return "SOFIE::QuantCodec::DecodeInteger(static_cast<double>(" + codeExpr + "), " +
+             ExactDoubleLiteral(grid.scale) + ", " + std::to_string(grid.zeroPoint) + ".0)";
+   return "(" + FloatGridDecodeExpression(codeExpr, grid) + " * " + ExactDoubleLiteral(grid.scale) + ")";
+}
+
 // Emits a fused fake-quant boundary: an encode onto the grid and a decode straight back,
 // declaring `resultVar` (a snapped float).
 inline std::string FakeQuantRoundTripStatements(const std::string &resultVar, const std::string &valueExpr,
@@ -144,6 +162,21 @@ inline std::string EncodeToGridStatements(const std::string &destExpr, const std
       grid.IsFloatingPoint() ? FloatGridEncodeExpression(valueExpr, grid) : IntegerEncodeExpression(valueExpr, grid);
    return indent + destExpr + " = static_cast<std::remove_reference_t<decltype(" + destExpr + ")>>(" + code +
           ");\n";
+}
+
+// Emits a store of `valueExpr` to `destExpr`, applying fused carrier encode or fake-quant snap.
+inline std::string FusedStoreStatements(const std::string &destExpr, const std::string &valueExpr,
+                                        const std::optional<QuantizationGrid> &carrierGrid,
+                                        const std::optional<QuantizationGrid> &fakeQuantGrid,
+                                        const std::string &indent)
+{
+   if (carrierGrid)
+      return EncodeToGridStatements(destExpr, valueExpr, *carrierGrid, indent);
+   if (fakeQuantGrid)
+      return indent + "{\n" + FakeQuantRoundTripStatements("val_snapped", valueExpr, *fakeQuantGrid, indent + "   ") +
+             indent + "   " + destExpr + " = static_cast<std::remove_reference_t<decltype(" + destExpr +
+             ")>>(val_snapped);\n" + indent + "}\n";
+   return indent + destExpr + " = " + valueExpr + ";\n";
 }
 
 } // namespace SOFIE
