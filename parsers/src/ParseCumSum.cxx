@@ -34,6 +34,7 @@ ParserFuncSignature ParseCumSum = [](RModelParser_ONNX &parser, const onnx::Node
    // The axis tensor name is passed to the operator; Initialize() will read its
    // value from the model's initialized tensors (it must be a constant).
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_CumSum<float>>(axisName, exclusive, reverse, xName, yName);

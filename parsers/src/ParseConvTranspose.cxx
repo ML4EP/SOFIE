@@ -59,6 +59,7 @@ ParserFuncSignature ParseConvTranspose = [](RModelParser_ONNX &model,
 
    std::unique_ptr<ROperator> op;
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_ConvTranspose<float>(autoPad, dilations, group, kernelShape, outputPadding, outputShape,

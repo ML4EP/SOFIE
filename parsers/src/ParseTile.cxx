@@ -28,6 +28,7 @@ ParserFuncSignature ParseTile = [](RModelParser_ONNX &parser, const onnx::NodePr
    std::string output_name = nodeproto.output(0);
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT: op.reset(new ROperator_Tile<float>(repeat_name, input_name, output_name)); break;
    case ETensorType::INT64: op.reset(new ROperator_Tile<int64_t>(repeat_name, input_name, output_name)); break;

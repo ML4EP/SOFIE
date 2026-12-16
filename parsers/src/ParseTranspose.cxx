@@ -25,6 +25,7 @@ ParserFuncSignature ParseTranspose = [](RModelParser_ONNX &parser, const onnx::N
    }
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       if (!attr_perm.empty()) {

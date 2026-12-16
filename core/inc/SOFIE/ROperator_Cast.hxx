@@ -102,10 +102,10 @@ public:
    }
 
 
-   std::string Float16CastError() const
+   std::string LowPrecisionFloatCastError() const
    {
       return "SOFIE Cast " + fNX + " -> " + fNY +
-             " to or from FLOAT16 needs the quantization workflow (SOFIE_WITH_QUANTIZATION and the Alpaka generator)";
+             " to or from FLOAT16/BFLOAT16 needs the quantization workflow (SOFIE_WITH_QUANTIZATION and the Alpaka generator)";
    }
 
    std::string Generate(std::string opName) override {
@@ -126,8 +126,9 @@ public:
          out << SP << SP << "tensor_" << fNY << "[id] = (tensor_" << fNX << "[id] != 0) ? 1 : 0;\n";
       else if (IsFP8TensorType(fType) || IsFP8TensorType(fInputType))
          throw std::runtime_error("SOFIE Cast to or from FP8 is implemented for the GPU backend only");
-      else if (fType == ETensorType::FLOAT16 || fInputType == ETensorType::FLOAT16)
-         throw std::runtime_error(Float16CastError());
+      else if (fType == ETensorType::FLOAT16 || fInputType == ETensorType::FLOAT16 ||
+          fType == ETensorType::BFLOAT16 || fInputType == ETensorType::BFLOAT16)
+         throw std::runtime_error(LowPrecisionFloatCastError());
       else
          out << SP << SP << "tensor_" << fNY << "[id] = static_cast<"<< ConvertTypeToString(fType) << ">(tensor_" << fNX << "[id]);\n";
 
@@ -137,10 +138,11 @@ public:
 
    std::string Generate_GPU_Kernel_ALPAKA(std::string opName) override {
       if (fIsOutputConstant) return "";
-      // FLOAT16 tensors hold half bit patterns; only the quantization workflow (which rewrites
-      // these Casts into fp16 Encode / Decode) converts them.
-      if (fType == ETensorType::FLOAT16 || fInputType == ETensorType::FLOAT16)
-         throw std::runtime_error(Float16CastError());
+      // FLOAT16 and BFLOAT16 tensors hold 16-bit floating-point bit patterns; only the
+      // quantization workflow (which rewrites these Casts into Encode / Decode) converts them.
+      if (fType == ETensorType::FLOAT16 || fInputType == ETensorType::FLOAT16 ||
+          fType == ETensorType::BFLOAT16 || fInputType == ETensorType::BFLOAT16)
+         throw std::runtime_error(LowPrecisionFloatCastError());
       std::string op;
       op = "\n//------ CAST_KERNEL_ALPAKA\n";
       op += SP + "struct CastKernel"+opName+"{\n";

@@ -14,7 +14,7 @@ namespace {
 
 bool IsNativeLowPrecision(ETensorType type)
 {
-   return IsFP8TensorType(type) || type == ETensorType::FLOAT16;
+   return IsFP8TensorType(type) || (type == ETensorType::FLOAT16 || type == ETensorType::BFLOAT16);
 }
 
 // Returns the parameters of a native low-precision tensor, which holds values directly: the
@@ -23,6 +23,11 @@ QuantBoundaryParameters NativeLowPrecisionParameters(ETensorType type, const std
 {
    QuantBoundaryParameters params;
    params.scaleValue = 1.0;
+   if (type == ETensorType::BFLOAT16) {
+      params.encoding = EQuantEncoding::BF16;
+      params.origin = "native BF16 tensor " + tensor;
+      return params;
+   }
    if (type == ETensorType::FLOAT16) {
       params.encoding = EQuantEncoding::FP16;
       params.origin = "native FP16 tensor " + tensor;
@@ -30,7 +35,7 @@ QuantBoundaryParameters NativeLowPrecisionParameters(ETensorType type, const std
    }
    if (type != ETensorType::FLOAT8E4M3FN)
       throw std::runtime_error("SOFIE native low-precision tensor " + tensor + " is " + ConvertTypeToString(type) +
-                               "; only FLOAT8E4M3FN and FLOAT16 have a codec");
+                               "; only FLOAT8E4M3FN, FLOAT16 and BFLOAT16 have a codec");
    params.encoding = EQuantEncoding::FP8E4M3;
    params.origin = "native FP8 tensor " + tensor;
    return params;
@@ -38,7 +43,7 @@ QuantBoundaryParameters NativeLowPrecisionParameters(ETensorType type, const std
 
 const char *NativeName(ETensorType type)
 {
-   return type == ETensorType::FLOAT16 ? "fp16" : "fp8";
+   return type == ETensorType::FLOAT16 ? "fp16" : type == ETensorType::BFLOAT16 ? "bf16" : "fp8";
 }
 
 } // namespace

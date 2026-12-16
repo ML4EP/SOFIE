@@ -31,14 +31,16 @@ QuantSpec ResolveQuantSpec(RModel &model, const QuantBoundaryParameters &params,
                throw std::runtime_error(context + ": float8 zero points must be zero");
       return MakeFloat8QuantSpec(params.encoding, scales[0]);
    }
-   if (params.encoding == EQuantEncoding::FP16) {
+   if (params.encoding == EQuantEncoding::FP16 || params.encoding == EQuantEncoding::BF16) {
+      const char *label = params.encoding == EQuantEncoding::BF16 ? "bf16" : "fp16";
       if (scales.size() != 1)
-         throw std::runtime_error(context + ": fp16 supports a per-tensor scale only");
+         throw std::runtime_error(context + ": " + label + " supports a per-tensor scale only");
       if (!params.zeroPointTensor.empty())
          for (double zp : ReadInitializerAsDouble(model, params.zeroPointTensor, context + " zero point"))
             if (zp != 0.0)
-               throw std::runtime_error(context + ": fp16 zero points must be zero");
-      return MakeFloat16QuantSpec(scales[0]);
+               throw std::runtime_error(context + ": " + label + " zero points must be zero");
+      return params.encoding == EQuantEncoding::BF16 ? MakeBFloat16QuantSpec(scales[0])
+                                                   : MakeFloat16QuantSpec(scales[0]);
    }
 
    std::vector<std::int64_t> zeroPoints{0};

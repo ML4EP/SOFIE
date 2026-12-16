@@ -45,10 +45,10 @@ private:
    // flag list of fused operators
    std::vector<bool> fFusedOperators;
 
-   // ONNX-exact fp16 rounding. Returns the (node, output) pairs whose ONNX type is FLOAT16 and
-   // whose value an fp16 computation must round: ParseONNXGraph renames each such output y to
-   // y_sofie_fp32 and adds Cast(y_sofie_fp32 -> y, to=FLOAT16) behind it.
-   std::vector<std::pair<int, int>> Float16OutputsToRound(const onnx::GraphProto &graph) const;
+   // ONNX-exact low-precision rounding (FLOAT16 / BFLOAT16). Returns the (node, output) pairs
+   // whose ONNX type is `type` and whose value a computation must round: ParseONNXGraph renames
+   // each such output y to y_sofie_fp32 and adds Cast(y_sofie_fp32 -> y, to=type) behind it.
+   std::vector<std::pair<int, int>> LowPrecisionOutputsToRound(const onnx::GraphProto &graph, ETensorType type) const;
 
 
 public:

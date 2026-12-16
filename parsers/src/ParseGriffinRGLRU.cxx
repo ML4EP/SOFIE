@@ -26,6 +26,7 @@ ParserFuncSignature ParseGriffinRGLRU = [](RModelParser_ONNX &parser, const onnx
       parser.RegisterTensorType(nameY, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_GriffinRGLRU<float>>(nameX, nameA, nameY);

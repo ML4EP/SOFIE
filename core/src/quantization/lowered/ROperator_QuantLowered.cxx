@@ -77,11 +77,12 @@ bool QuantStorePlan::IsPlainCodes(ETensorType type) const
 {
    if (form != EQuantForm::Codes || !spec)
       return false;
-   // Unscaled fp16: the epilogue's float-to-half conversion (nearest even, overflow to infinity)
-   // is EncodeFp16Scaled with scale 1.
-   const bool unscaledFp16 = spec->encoding == EQuantEncoding::FP16 && type == ETensorType::FLOAT16 &&
+   // Unscaled fp16 / bf16: the epilogue's float-to-16-bit conversion (nearest even, overflow to
+   // infinity) matches EncodeFp16Scaled / EncodeBf16Scaled with scale 1.
+   const bool unscaledHalf = ((spec->encoding == EQuantEncoding::FP16 && type == ETensorType::FLOAT16) ||
+                              (spec->encoding == EQuantEncoding::BF16 && type == ETensorType::BFLOAT16)) &&
                              spec->CodeType() == type && spec->IsPerTensor() && spec->Scale() == 1.0;
-   if (!unscaledFp16 && !IsFullRangeIntegerGrid(*spec, type))
+   if (!unscaledHalf && !IsFullRangeIntegerGrid(*spec, type))
       return false;
    // The encode re-snaps an absorbed pair on the same grid; a pair on another grid needs a separate snap.
    for (const auto &step : steps)

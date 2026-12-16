@@ -25,6 +25,11 @@ add_executable(TestCoreStandalone TestCoreStandalone.cxx)
 target_link_libraries(TestCoreStandalone PRIVATE SOFIE_core GTest::gtest GTest::gtest_main)
 add_test(NAME TestCoreStandalone COMMAND TestCoreStandalone)
 
+add_executable(TestBf16Workflow TestBf16Workflow.cxx)
+target_link_libraries(TestBf16Workflow PRIVATE SOFIE_parsers GTest::gtest GTest::gtest_main)
+target_compile_definitions(TestBf16Workflow PRIVATE SOFIE_BF16_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/input_models/quantized")
+add_test(NAME TestBf16Workflow COMMAND TestBf16Workflow)
+
 # Host checks of the quantization codec (no GPU needed).
 if(SOFIE_WITH_QUANTIZATION)
   add_executable(TestQuantizationCodec TestQuantizationCodec.cxx)
@@ -200,6 +205,7 @@ if (ENABLE_ALPAKA_TESTS)
       alpaka/quantization/TestQuantizationElementwiseGather.cxx
       alpaka/quantization/TestQuantizationFP8.cxx
       alpaka/quantization/TestQuantizationFP16.cxx
+      alpaka/quantization/TestQuantizationBF16.cxx
     )
 
     set_source_files_properties(

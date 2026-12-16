@@ -27,6 +27,7 @@ enum class EQuantGemmFamily {
    Int8,   // int8 x int8 -> int32 (blas.int8Matmul*)
    E4M3,   // e4m3 x e4m3 -> float (blas.matmulFp8Fp32*)
    Fp16,   // fp16 x fp16 -> float or fp16 (blas.matmulFp16Fp32* / matmulFp16Fp16*)
+   Bf16,   // bf16 operands, float32 accumulation, optional bf16 output
 };
 
 struct QuantGemmTraits {

@@ -466,32 +466,32 @@ void RModelParser_ONNX::RegisterTensorType(const std::string &name, ETensorType 
    fTensorTypeMap[UTILITY::Clean_name(name)] = type;
 }
 
-std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const onnx::GraphProto &graph) const
+std::vector<std::pair<int, int>> RModelParser_ONNX::LowPrecisionOutputsToRound(const onnx::GraphProto &graph, ETensorType type) const
 {
-   constexpr int kFloat16 = static_cast<int>(ETensorType::FLOAT16);
-   std::unordered_set<std::string> fp16;
+   const int kType = static_cast<int>(type);
+   std::unordered_set<std::string> lowPrecision;
    for (const auto &input : graph.input())
-      if (input.type().tensor_type().elem_type() == kFloat16)
-         fp16.insert(input.name());
+      if (input.type().tensor_type().elem_type() == kType)
+         lowPrecision.insert(input.name());
    for (const auto &initializer : graph.initializer())
-      if (initializer.data_type() == kFloat16)
-         fp16.insert(initializer.name());
-   // A subgraph also reads FLOAT16 tensors of its enclosing graphs, registered in the type map.
-   auto registeredFp16 = [&](const std::string &name) {
+      if (initializer.data_type() == kType)
+         lowPrecision.insert(initializer.name());
+   // A subgraph also reads low-precision tensors of its enclosing graphs, registered in the type map.
+   auto registeredLowPrecision = [&](const std::string &name) {
       const auto it = fTensorTypeMap.find(UTILITY::Clean_name(name));
-      return it != fTensorTypeMap.end() && it->second == ETensorType::FLOAT16;
+      return it != fTensorTypeMap.end() && it->second == type;
    };
-   auto isFp16 = [&](const std::string &name) {
-      return !name.empty() && (fp16.count(name) != 0 || registeredFp16(name));
+   auto isLowPrecision = [&](const std::string &name) {
+      return !name.empty() && (lowPrecision.count(name) != 0 || registeredLowPrecision(name));
    };
-   const bool anyRegisteredFp16 = std::any_of(fTensorTypeMap.begin(), fTensorTypeMap.end(),
-                                              [](const auto &entry) { return entry.second == ETensorType::FLOAT16; });
-   if (fp16.empty() && !anyRegisteredFp16) {
-      bool castsToFp16 = false;
+   const bool anyRegisteredLowPrecision = std::any_of(fTensorTypeMap.begin(), fTensorTypeMap.end(),
+                                              [type](const auto &entry) { return entry.second == type; });
+   if (lowPrecision.empty() && !anyRegisteredLowPrecision) {
+      bool castsToLowPrecision = false;
       for (const auto &node : graph.node())
          for (const auto &attribute : node.attribute())
-            castsToFp16 |= node.op_type() == "Cast" && attribute.name() == "to" && attribute.i() == kFloat16;
-      if (!castsToFp16)
+            castsToLowPrecision |= node.op_type() == "Cast" && attribute.name() == "to" && attribute.i() == kType;
+      if (!castsToLowPrecision)
          return {};
    }
 
@@ -500,11 +500,11 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
       "Shape", "Size", "ArgMax", "ArgMin", "Equal", "Less", "Greater", "LessOrEqual", "GreaterOrEqual", "Not",
       "And", "Or", "Xor", "IsNaN", "IsInf", "QuantizeLinear", "DynamicQuantizeLinear", "NonZero",
       "NonMaxSuppression"};
-   // Data movement the quantization workflow carries fp16 codes through unchanged, so their
-   // results keep the input's fp16 grid. Every other FLOAT16 result gets a Cast, including exact
+   // Data movement the quantization workflow carries lowPrecision codes through unchanged, so their
+   // results keep the input's lowPrecision grid. Every other low-precision result gets a Cast, including exact
    // ones such as Relu or Max: rounding them again changes nothing, and the Cast gives their
-   // readers fp16 codes (an fp16 GEMM after a Relu, for example).
-   static const std::unordered_set<std::string> kMovesFp16Codes{"Reshape", "Transpose", "Squeeze", "Unsqueeze",
+   // readers lowPrecision codes (an lowPrecision GEMM after a Relu, for example).
+   static const std::unordered_set<std::string> kMovesLowPrecisionCodes{"Reshape", "Transpose", "Squeeze", "Unsqueeze",
                                                                 "Flatten"};
    auto isFloatOutput = [](const std::string &op, int output) {
       // TopK indices, MaxPool indices and the Dropout mask are integer / bool outputs.
@@ -524,8 +524,8 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
       return true;
    };
 
-   // A FLOAT16 graph output always ends in a Cast, even behind an exact operator: the quantization
-   // workflow delivers that Cast's fp16 codes as the output, keeping its declared type.
+   // A low-precision graph output always ends in a Cast, even behind an exact operator: the quantization
+   // workflow delivers that Cast's lowPrecision codes as the output, keeping its declared type.
    std::unordered_set<std::string> graphOutputs;
    for (const auto &output : graph.output())
       graphOutputs.insert(output.name());
@@ -609,29 +609,29 @@ std::vector<std::pair<int, int>> RModelParser_ONNX::Float16OutputsToRound(const 
          const std::string &op = node.op_type();
          if (op == "Cast") {
             for (const auto &attribute : node.attribute())
-               if (attribute.name() == "to" && attribute.i() == kFloat16)
-                  fp16.insert(node.output(0));
+               if (attribute.name() == "to" && attribute.i() == kType)
+                  lowPrecision.insert(node.output(0));
             continue;
          }
          if (op == "CastLike") {
-            if (node.input_size() > 1 && isFp16(node.input(1)))
-               fp16.insert(node.output(0));
+            if (node.input_size() > 1 && isLowPrecision(node.input(1)))
+               lowPrecision.insert(node.output(0));
             continue;
          }
-         bool readsFp16 = false;
+         bool readsLowPrecision = false;
          for (const auto &input : node.input())
-            readsFp16 |= isFp16(input);
-         if (!readsFp16 || kNonFloatOutputs.count(op) != 0)
+            readsLowPrecision |= isLowPrecision(input);
+         if (!readsLowPrecision || kNonFloatOutputs.count(op) != 0)
             continue;
          for (int o = 0; o < node.output_size(); ++o) {
             const std::string &output = node.output(o);
             if (output.empty() || !isFloatOutput(op, o))
                continue;
-            fp16.insert(output);
+            lowPrecision.insert(output);
             // An output already renamed by a previous rewrite has its Cast behind it.
             const bool rounded = output.size() > 11 && output.compare(output.size() - 11, 11, "_sofie_fp32") == 0;
             if (!rounded && !fusesIntoGemm(node, output) && !addsResidual(output) &&
-                (kMovesFp16Codes.count(op) == 0 || graphOutputs.count(output) != 0))
+                (kMovesLowPrecisionCodes.count(op) == 0 || graphOutputs.count(output) != 0))
                toRound.emplace_back(n, o);
          }
       }
@@ -671,6 +671,19 @@ RModelParser_ONNX::ParseOperator(const size_t i, const onnx::GraphProto &graphpr
    // skip already fused operators
    if (fFusedOperators[idx]) return nullptr;
 
+   // Enforce homogeneous BFLOAT16 operands on ops whose individual parsers only inspect input(0)
+   // (ParseBasicBinary already enforces type equality across its operands).
+   if (op_domain.empty() && (op_type == "MatMul" || op_type == "Gemm" || op_type == "Conv")) {
+      bool hasBf16 = false;
+      for (const auto &input : nodeproto.input())
+         hasBf16 |= IsRegisteredTensorType(input) && GetTensorType(input) == ETensorType::BFLOAT16;
+      if (hasBf16) {
+         for (const auto &input : nodeproto.input())
+            if (!input.empty() && IsRegisteredTensorType(input) && GetTensorType(input) != ETensorType::BFLOAT16)
+               throw std::runtime_error("SOFIE " + op_type + " has incompatible BFLOAT16 operand types");
+      }
+   }
+
    // try to fuse with following operator in case it is not last one.
    // Parser fusions are defined only for standard ONNX operators.
    if (op_domain.empty() && children.size() == 1) {
@@ -678,8 +691,18 @@ RModelParser_ONNX::ParseOperator(const size_t i, const onnx::GraphProto &graphpr
       if (op_type == "MatMul") {
         // Fuse MatMul and Add
          if (idx2 < graphproto.node_size() && graphproto.node(idx2).op_type() == "Add") {
+            const auto &addnode = graphproto.node(idx2);
+            const bool matmulBf16 =
+               IsRegisteredTensorType(nodeproto.input(0)) && GetTensorType(nodeproto.input(0)) == ETensorType::BFLOAT16;
+            for (const auto &input : addnode.input()) {
+               if (input == nodeproto.output(0) || input.empty() || !IsRegisteredTensorType(input))
+                  continue;
+               const bool biasBf16 = GetTensorType(input) == ETensorType::BFLOAT16;
+               if (matmulBf16 != biasBf16)
+                  throw std::runtime_error("SOFIE MatMul+Add has incompatible BFLOAT16 operand types");
+            }
             fFusedOperators[idx2] = true;
-            return ParseFuseMatMulAdd(*this, graphproto.node(idx), graphproto.node(idx2));
+            return ParseFuseMatMulAdd(*this, graphproto.node(idx), addnode);
          }
          else {
             return ParseMatMul(*this, graphproto.node(idx));
@@ -857,49 +880,53 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
       graphName = graph.name();
 
 #ifdef SOFIE_WITH_QUANTIZATION
-   // ONNX computes FLOAT16 operators in float and rounds every FLOAT16 result to fp16.
+   // Make each FP16/BF16 result rounding explicit before the workflow lowers it.
    // Make that rounding explicit as Casts, which the quantization workflow lowers into the
-   // producing kernels' stores; the parser then sees a graph without implicit fp16 results.
-   if (const auto toRound = Float16OutputsToRound(graph); !toRound.empty()) {
-      onnx::GraphProto rounded = graph;
-      for (const auto &[n, o] : toRound) {
-         auto *producer = rounded.mutable_node(n);
-         const std::string output = producer->output(o);
-         const std::string unrounded = output + "_sofie_fp32";
-         const std::string producerName = producer->name().empty() ? output : producer->name();
-         producer->set_output(o, unrounded);
-         auto *cast = rounded.add_node();
-         cast->set_op_type("Cast");
-         cast->set_name(producerName + "_sofie_fp16_round");
-         cast->add_input(unrounded);
-         cast->add_output(output);
-         auto *to = cast->add_attribute();
-         to->set_name("to");
-         to->set_type(onnx::AttributeProto::INT);
-         to->set_i(static_cast<int>(ETensorType::FLOAT16));
+   // producing kernels' stores.
+   for (const auto type : {ETensorType::FLOAT16, ETensorType::BFLOAT16}) {
+      if (const auto toRound = LowPrecisionOutputsToRound(graph, type); !toRound.empty()) {
+         onnx::GraphProto rounded = graph;
+         for (const auto &[n, o] : toRound) {
+            auto *producer = rounded.mutable_node(n);
+            const std::string output = producer->output(o);
+            const std::string unrounded = output + "_sofie_fp32";
+            const std::string producerName = producer->name().empty() ? output : producer->name();
+            producer->set_output(o, unrounded);
+            auto *cast = rounded.add_node();
+            cast->set_op_type("Cast");
+            cast->set_name(producerName + (type == ETensorType::FLOAT16 ? "_sofie_fp16_round" : "_sofie_bf16_round"));
+            cast->add_input(unrounded);
+            cast->add_output(output);
+            auto *to = cast->add_attribute();
+            to->set_name("to");
+            to->set_type(onnx::AttributeProto::INT);
+            to->set_i(static_cast<int>(type));
+         }
+         if (verbose)
+            std::cout << "Rounding " << toRound.size() << " low-precision results through explicit Casts\n";
+         ParseONNXGraph(rmodel, rounded, graphName);
+         return;
       }
-      if (verbose)
-         std::cout << "Rounding " << toRound.size() << " FLOAT16 results through explicit Casts\n";
-      ParseONNXGraph(rmodel, rounded, graphName);
-      return;
    }
 #else
-   // The operator parsers create float operators for FLOAT16 inputs; only
-   // the quantization workflow stores those tensors as fp16 codes, so without it FLOAT16 is
-   // rejected here rather than generating float code over fp16 data.
+   // The operator parsers create float operators for FLOAT16 / BFLOAT16 inputs; only the
+   // quantization workflow stores those tensors as 16-bit codes, so without it they are rejected
+   // here rather than generating float code over 16-bit data.
    {
-      constexpr int kFloat16 = static_cast<int>(ETensorType::FLOAT16);
-      bool usesFloat16 = false;
+      auto isLowPrecisionFloat = [](int t) { return t == static_cast<int>(ETensorType::FLOAT16) ||
+                                                    t == static_cast<int>(ETensorType::BFLOAT16); };
+      bool usesLowPrecisionFloat = false;
       for (const auto &input : graph.input())
-         usesFloat16 |= input.type().tensor_type().elem_type() == kFloat16;
+         usesLowPrecisionFloat |= isLowPrecisionFloat(input.type().tensor_type().elem_type());
       for (const auto &initializer : graph.initializer())
-         usesFloat16 |= initializer.data_type() == kFloat16;
+         usesLowPrecisionFloat |= isLowPrecisionFloat(initializer.data_type());
       for (const auto &node : graph.node())
          for (const auto &attribute : node.attribute())
-            usesFloat16 |= node.op_type() == "Cast" && attribute.name() == "to" && attribute.i() == kFloat16;
-      if (usesFloat16)
+            usesLowPrecisionFloat |= node.op_type() == "Cast" && attribute.name() == "to" &&
+                                     isLowPrecisionFloat(attribute.i());
+      if (usesLowPrecisionFloat)
          throw std::runtime_error("TMVA::SOFIE - graph " + graphName +
-                                  " has FLOAT16 tensors, which need SOFIE built with SOFIE_WITH_QUANTIZATION=ON");
+                                  " has FLOAT16 or BFLOAT16 tensors, which need SOFIE built with SOFIE_WITH_QUANTIZATION=ON");
    }
 #endif
 
@@ -1042,11 +1069,24 @@ void RModelParser_ONNX::ParseONNXGraph(RModel & rmodel, const onnx::GraphProto &
          allInitializedTensors[input_name] = i;
          break;
       }
+      case ETensorType::BFLOAT16:
       case ETensorType::FLOAT16: {
-         // IEEE half bit patterns; the quantization workflow's native frontend decodes them.
+         if (tensor_type == ETensorType::BFLOAT16) {
+            if (tensorproto->data_location() == onnx::TensorProto::EXTERNAL)
+               throw std::runtime_error("SOFIE BFLOAT16 external initializers are not supported");
+            if ((!tensorproto->raw_data().empty() && tensorproto->raw_data().size() != fLength * sizeof(uint16_t)) ||
+                (tensorproto->raw_data().empty() && static_cast<size_t>(tensorproto->int32_data_size()) != fLength))
+               throw std::runtime_error("SOFIE BFLOAT16 initializer has an invalid payload size");
+            for (const auto value : tensorproto->int32_data())
+               if (value < 0 || value > 0xFFFF)
+                  throw std::runtime_error("SOFIE BFLOAT16 initializer contains invalid bits");
+         }
+         // 16-bit floating-point bit patterns; the quantization workflow's native frontend decodes them.
          std::shared_ptr<void> data = GetInitializedTensorData<uint16_t>(tensorproto, fLength);
-         if (verbose) std::cout << "add FLOAT16 initialized tensor " << input_name << " shape " << ConvertShapeToString(shape) << std::endl;
-         rmodel.AddInitializedTensor(input_name, ETensorType::FLOAT16, shape, data);
+         if (verbose)
+            std::cout << "add " << (tensor_type == ETensorType::BFLOAT16 ? "BFLOAT16" : "FLOAT16")
+                      << " initialized tensor " << input_name << " shape " << ConvertShapeToString(shape) << std::endl;
+         rmodel.AddInitializedTensor(input_name, tensor_type, shape, data);
          allInitializedTensors[input_name] = i;
          break;
       }

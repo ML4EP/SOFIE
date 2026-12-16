@@ -38,6 +38,7 @@ ParserFuncSignature ParseEinsum = [](RModelParser_ONNX &parser, const onnx::Node
 
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Einsum<float>(equation, input_names, output_name));

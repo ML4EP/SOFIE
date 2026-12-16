@@ -30,6 +30,7 @@ ParserFuncSignature ParseMambaScan = [](RModelParser_ONNX &parser, const onnx::N
       parser.RegisterTensorType(nameY, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_MambaScan<float>>(

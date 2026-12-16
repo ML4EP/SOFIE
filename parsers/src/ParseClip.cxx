@@ -26,6 +26,7 @@ ParserFuncSignature ParseClip = [](RModelParser_ONNX &parser, const onnx::NodePr
 
    std::unique_ptr<ROperator> op;
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Clip<float>(input_name, output_name, min_name, max_name));

@@ -58,6 +58,7 @@ std::vector<double> ReadInitializerAsDouble(RModel &model, const std::string &na
    case ETensorType::INT8: append(model.GetTensorData<std::int8_t>(name)); break;
    case ETensorType::UINT8:
    case ETensorType::FLOAT8E4M3FN: append(model.GetTensorData<std::uint8_t>(name)); break;
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16: append(model.GetTensorData<std::uint16_t>(name)); break;
    case ETensorType::INT16: append(model.GetTensorData<std::int16_t>(name)); break;
    case ETensorType::UINT16: append(model.GetTensorData<std::uint16_t>(name)); break;
@@ -78,6 +79,9 @@ std::vector<double> ReadInitializerValues(RModel &model, const std::string &name
    if (model.GetTensorType(name) == ETensorType::FLOAT16)
       for (auto &value : values)
          value = QuantCodec::DecodeFp16(static_cast<std::uint16_t>(value));
+   if (model.GetTensorType(name) == ETensorType::BFLOAT16)
+      for (auto &value : values)
+         value = QuantCodec::DecodeBf16(static_cast<std::uint16_t>(value));
    return values;
 }
 

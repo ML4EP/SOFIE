@@ -29,6 +29,7 @@ ParserFuncSignature ParseRWKVWKV6 = [](RModelParser_ONNX &parser, const onnx::No
       parser.RegisterTensorType(nameY, inputType);
 
    switch (inputType) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       return std::make_unique<ROperator_RWKV_WKV6<float>>(nameR, nameK, nameV, nameW, nameU, nameY);

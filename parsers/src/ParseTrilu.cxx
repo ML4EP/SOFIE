@@ -45,6 +45,7 @@ ParserFuncSignature ParseTrilu = [](RModelParser_ONNX &parser,
    };
 
    switch (input_type) {
+      case ETensorType::BFLOAT16:
       case ETensorType::FLOAT16:
       case ETensorType::FLOAT:   make_op.template operator()<float>();    break;
       case ETensorType::DOUBLE:  make_op.template operator()<double>();   break;

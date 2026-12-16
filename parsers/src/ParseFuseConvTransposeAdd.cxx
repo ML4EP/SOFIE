@@ -72,6 +72,7 @@ ParserFuseFuncSignature ParseFuseConvTransposeAdd = [](RModelParser_ONNX &parser
       throw std::runtime_error("TMVA::SOFIE - Cannote fuse ConvTranspose - Output of ConvTrans is not input to Add");
 
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_ConvTranspose<float>(attr_auto_pad, attr_dilations, attr_group, attr_kernel_shape,

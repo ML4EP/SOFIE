@@ -48,6 +48,7 @@ ParserFuncSignature ParsePad = [](RModelParser_ONNX &parser, const onnx::NodePro
 
    std::unique_ptr<ROperator> op;
    switch (input_type) {
+   case ETensorType::BFLOAT16:
    case ETensorType::FLOAT16:
    case ETensorType::FLOAT:
       op.reset(new ROperator_Pad<float>(input_name, pads_name, cvalue_name, axes_name, output_name, mode));
