@@ -187,8 +187,17 @@ public:
    UpdateOutputTensorList(std::vector<std::string> curr_output_tensor, std::vector<std::string> modify_output_tensor);
    void UpdateInitializedTensor(std::string tensor_name, ETensorType type, std::vector<std::size_t> shape,
                                 std::shared_ptr<void> data);
+   /*! \brief Update an existing initialized tensor from a raw weight buffer (copies data) */
+   void UpdateInitializedTensor(const std::string &tensor_name, ETensorType type,
+                                const std::vector<std::size_t> &shape, const void *raw_data);
+   /*! \brief Batch-update existing initialized tensors with user-supplied shared_ptr weight buffers */
+   void UpdateInitializedTensors(const std::unordered_map<std::string, std::shared_ptr<void>> &weights);
+   /*! \brief Batch-update existing initialized tensors with user-supplied raw weight buffers (copies data) */
+   void UpdateInitializedTensors(const std::unordered_map<std::string, const void *> &weights);
    std::shared_ptr<void> GetInitializedTensorData(std::string tensor_name);
    void RemoveInitializedTensor(std::string tensor_name);
+   /*! \brief Return the list of names of all initialized tensors */
+   std::vector<std::string> GetInitializedTensorNames() const;
    template<class T>
    std::vector<T> GetTensorData(const std::string & name);
 

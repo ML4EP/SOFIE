@@ -255,3 +255,52 @@ TEST(AlpakaOperatorSupport, TileFusionDataInputIndicesAreValidInputs)
    ASSERT_FALSE(indices.empty());
    EXPECT_TRUE(std::all_of(indices.begin(), indices.end(), [&](size_t i) { return i < inputs.size(); }));
 }
+
+TEST(RModelInitializedTensors, GetNamesAndBatchUpdateInitializedTensors)
+{
+   RModel model("TestUpdateTensors", "now");
+   std::vector<float> data1 = {1.0f, 2.0f, 3.0f};
+   std::vector<float> data2 = {4.0f, 5.0f};
+
+   model.AddInitializedTensor("W1", ETensorType::FLOAT, {3}, data1.data());
+   model.AddInitializedTensor("W2", ETensorType::FLOAT, {2}, data2.data());
+
+   auto names = model.GetInitializedTensorNames();
+   EXPECT_EQ(names.size(), 2u);
+   EXPECT_TRUE(model.IsInitializedTensor("W1"));
+   EXPECT_TRUE(model.IsInitializedTensor("W2"));
+
+   // Update single tensor via raw buffer overload
+   std::vector<float> updated1 = {10.0f, 20.0f, 30.0f};
+   model.UpdateInitializedTensor("W1", ETensorType::FLOAT, {3}, updated1.data());
+   auto w1Data = model.GetTensorData<float>("W1");
+   ASSERT_EQ(w1Data.size(), 3u);
+   EXPECT_FLOAT_EQ(w1Data[0], 10.0f);
+   EXPECT_FLOAT_EQ(w1Data[2], 30.0f);
+
+   // Batch-update multiple tensors via raw weight buffers
+   std::vector<float> batchW1 = {100.0f, 200.0f, 300.0f};
+   std::vector<float> batchW2 = {400.0f, 500.0f};
+   model.UpdateInitializedTensors(std::unordered_map<std::string, const void *>{
+      {"W1", batchW1.data()},
+      {"W2", batchW2.data()},
+   });
+
+   w1Data = model.GetTensorData<float>("W1");
+   auto w2Data = model.GetTensorData<float>("W2");
+   ASSERT_EQ(w1Data.size(), 3u);
+   ASSERT_EQ(w2Data.size(), 2u);
+   EXPECT_FLOAT_EQ(w1Data[1], 200.0f);
+   EXPECT_FLOAT_EQ(w2Data[0], 400.0f);
+   EXPECT_FLOAT_EQ(w2Data[1], 500.0f);
+
+   // Unknown tensor throws and does not partially mutate existing tensors
+   std::vector<float> badW1 = {-1.0f, -2.0f, -3.0f};
+   EXPECT_THROW(
+      model.UpdateInitializedTensors(std::unordered_map<std::string, const void *>{
+         {"W1", badW1.data()},
+         {"NonExistent", batchW2.data()},
+      }),
+      std::runtime_error);
+   EXPECT_FLOAT_EQ(model.GetTensorData<float>("W1")[0], 100.0f);
+}
