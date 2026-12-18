@@ -111,6 +111,7 @@ inline std::string InputStrideMemberName(const std::string &inputName) { return 
 class ROperator {
 
 public:
+   virtual bool UsesNativeBlas() const { return false; }
    virtual std::vector<std::string> GetBlasRoutines() { return {}; }
    virtual std::vector<std::string> GetStdLibs() { return {}; }
    virtual std::vector<std::string> GetHelperFunctions() { return {}; }

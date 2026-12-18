@@ -246,8 +246,8 @@ public:
       op += "std::size_t const numRows) const {\n\n";
 
       // declared before the early return so every thread reaches the collective declaration
-      op += "auto& smax = alpaka::declareSharedVar<T[" + bs + "], __COUNTER__>(acc);\n";
-      op += "auto& ssum = alpaka::declareSharedVar<T[" + bs + "], __COUNTER__>(acc);\n";
+      op += "auto& smax = alpaka::declareSharedVar<SOFIE::AccumulationType<T>[" + bs + "], __COUNTER__>(acc);\n";
+      op += "auto& ssum = alpaka::declareSharedVar<SOFIE::AccumulationType<T>[" + bs + "], __COUNTER__>(acc);\n";
       op += "auto const row = alpaka::getIdx<alpaka::Grid, alpaka::Blocks>(acc)[0];\n";
       op += "auto const tid = alpaka::getIdx<alpaka::Block, alpaka::Threads>(acc)[0];\n";
       op += "if (row >= numRows) return;\n\n";
@@ -258,11 +258,11 @@ public:
       op += "std::size_t const row_base = (row / inner_stride) * row_block + (row % inner_stride);\n\n";
 
       op += "// fused pass: running (max, sum) per thread\n";
-      op += "T m = " + readX("row_base") + ";\n";
-      op += "T d = static_cast<T>(0);\n";
+      op += "SOFIE::AccumulationType<T> m = " + readX("row_base") + ";\n";
+      op += "SOFIE::AccumulationType<T> d = static_cast<SOFIE::AccumulationType<T>>(0);\n";
       op += "for (std::size_t l = tid; l < axis_size; l += " + bs + "u) {\n";
-      op += "T x = " + readX("row_base + l * inner_stride") + ";\n";
-      op += "T m_new = (x > m) ? x : m;\n";
+      op += "SOFIE::AccumulationType<T> x = " + readX("row_base + l * inner_stride") + ";\n";
+      op += "SOFIE::AccumulationType<T> m_new = (x > m) ? x : m;\n";
       op += "d = d * exp(acc, m - m_new) + exp(acc, x - m_new);\n";
       op += "m = m_new;\n";
       op += "}\n";
@@ -274,26 +274,26 @@ public:
       op += "// combined (max, sum) tree reduction\n";
       op += "for (std::size_t s = " + bs + "u / 2u; s >= 1u; s /= 2u) {\n";
       op += "if (tid < s) {\n";
-      op += "T m_a = smax[tid];\n";
-      op += "T m_b = smax[tid + s];\n";
-      op += "T m_r = (m_b > m_a) ? m_b : m_a;\n";
+      op += "SOFIE::AccumulationType<T> m_a = smax[tid];\n";
+      op += "SOFIE::AccumulationType<T> m_b = smax[tid + s];\n";
+      op += "SOFIE::AccumulationType<T> m_r = (m_b > m_a) ? m_b : m_a;\n";
       op += "ssum[tid] = ssum[tid] * exp(acc, m_a - m_r) + ssum[tid + s] * exp(acc, m_b - m_r);\n";
       op += "smax[tid] = m_r;\n";
       op += "}\n";
       op += "alpaka::syncBlockThreads(acc);\n";
       op += "}\n";
-      op += "T const vmax = smax[0];\n";
-      op += "T const sum = ssum[0];\n";
+      op += "SOFIE::AccumulationType<T> const vmax = smax[0];\n";
+      op += "SOFIE::AccumulationType<T> const sum = ssum[0];\n";
       op += "alpaka::syncBlockThreads(acc);\n\n";
 
       op += "// normalize pass\n";
-      op += "T const inv = static_cast<T>(1) / sum;\n";
+      op += "SOFIE::AccumulationType<T> const inv = static_cast<SOFIE::AccumulationType<T>>(1) / sum;\n";
       op += "for (std::size_t l = tid; l < axis_size; l += " + bs + "u) {\n";
       op += "std::size_t const idx = row_base + l * inner_stride;\n";
       if (fLogSoftmax) {
          op += "Y[idx] = " + readX("idx") + " - vmax - log(acc, sum);\n";
       } else {
-         op += "T e = exp(acc, " + readX("idx") + " - vmax) * inv;\n";
+         op += "SOFIE::AccumulationType<T> e = exp(acc, " + readX("idx") + " - vmax) * inv;\n";
          op += "Y[idx] = e;\n";
       }
       op += "}\n";

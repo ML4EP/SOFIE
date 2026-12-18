@@ -311,14 +311,14 @@ public:
       op += "std::int32_t const nWarps = " + P + " / warpSize;\n\n";
 
       // one K-list per warp, sized for 32-wide warps; 64-wide wavefronts use the first half
-      op += "auto& wVals = alpaka::declareSharedVar<T[(" + P + " / 32) * " + K + "], __COUNTER__>(acc);\n";
+      op += "auto& wVals = alpaka::declareSharedVar<SOFIE::AccumulationType<T>[(" + P + " / 32) * " + K + "], __COUNTER__>(acc);\n";
       op += "auto& wInds = alpaka::declareSharedVar<int64_t[(" + P + " / 32) * " + K + "], __COUNTER__>(acc);\n\n";
 
       // each thread keeps the best K of the elements it scans, sorted best first
-      op += "T myV[" + K + "]; int64_t myI[" + K + "];\n";
+      op += "SOFIE::AccumulationType<T> myV[" + K + "]; int64_t myI[" + K + "];\n";
       op += "for (int p = 0; p < " + K + "; ++p) { myV[p] = " + worst + "; myI[p] = -1; }\n";
       op += "for (std::size_t idx = tid; idx < nElAxis; idx += " + P + "u) {\n";
-      op += "T const v = " + (fHasStridedInput ? StridedKernelRead("x", "layoutX", "xbase + strideXAxis * idx")
+      op += "SOFIE::AccumulationType<T> const v = " + (fHasStridedInput ? StridedKernelRead("x", "layoutX", "xbase + strideXAxis * idx")
                                                 : std::string("x[xbase + strideXAxis * idx]")) + ";\n";
       op += "int64_t const vi = static_cast<int64_t>(idx);\n";
       op += "if (" + beats("v", "vi", "myV[" + K + "-1]", "myI[" + K + "-1]") + ") {\n";
