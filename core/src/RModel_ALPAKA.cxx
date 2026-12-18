@@ -765,7 +765,7 @@ void RModel::GenerateOutput_GPU_ALPAKA() {
       if (fVerbose)
          std::cout << "Generating code for operator .... " << op_idx << std::endl;
 
-      const std::string opLabel = "operator " + std::to_string(op_idx) + " (" + toString(fOperators[op_idx]->GetKind()) + ")";
+      const std::string opLabel = "operator " + std::to_string(op_idx) + " (" + OperatorKindToString.at(fOperators[op_idx]->GetKind()) + ")";
 
       if (fFusion.skip.count(op_idx)) {
          Utils::TraceGeneration(*this, opLabel + ": fused into another kernel, no launch code of its own");
@@ -1013,7 +1013,9 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       SOFIE::OperatorKind::UNARY_FLOOR,
       SOFIE::OperatorKind::NOT,
       SOFIE::OperatorKind::SELU,
-      SOFIE::OperatorKind::GEMM
+      SOFIE::OperatorKind::GEMM,
+      SOFIE::OperatorKind::GELU,
+      SOFIE::OperatorKind::BASIC_IS
    };
 
    bool OpNeedsBlas = false;
@@ -1044,7 +1046,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          OpNeedsBlas = true;
       }
 
-      const std::string opLabel = "operator " + std::to_string(id) + " (" + toString(fOperators[id]->GetKind()) + ")";
+      const std::string opLabel = "operator " + std::to_string(id) + " (" + OperatorKindToString.at(fOperators[id]->GetKind()) + ")";
       if (const auto *kernelGroup = fFusion.FindKernel(id)) {
          if (kernelGroup->branches.front().opIndices.front() == id) {
             Utils::TraceGeneration(*this, opLabel + ": generating the fused kernel group " + kernelGroup->suffix());
@@ -1058,10 +1060,11 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             }
          } else {
             auto idDynParamNames = GetOperatorKernelParams(id, dynParamNames);
-            if (single_initialized_operators.find(fOperators[id]->GetKind()) != single_initialized_operators.end()) {
+            if (fOperators[id]->GetKind() != OperatorKind::UNDEFINED &&
+                single_initialized_operators.find(fOperators[id]->GetKind()) != single_initialized_operators.end()) {
                if (registered_operators.find(kernelKey(id)) == registered_operators.end()) {
                   if (fVerbose)
-                     std::cout << "Generating ALPAKA kernel for operator " << toString(fOperators[id]->GetKind()) << std::endl;
+                     std::cout << "Generating ALPAKA kernel for operator " << OperatorKindToString.at(fOperators[id]->GetKind()) << std::endl;
                   const std::string kernelCode = AlpakaOp(*fOperators[id]).Generate_GPU_Kernel_ALPAKA(std::to_string(id), idDynParamNames);
                   Utils::TraceGeneration(*this, opLabel + ": generating its kernel (" + std::to_string(kernelCode.size()) + " characters), shared by the operators of the same kind");
                   fGC += kernelCode;
@@ -1071,7 +1074,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
                }
             } else {
                if (fVerbose)
-                  std::cout << "Generating ALPAKA kernel for operator " << toString(fOperators[id]->GetKind()) << std::endl;
+                  std::cout << "Generating ALPAKA kernel for operator " << OperatorKindToString.at(fOperators[id]->GetKind()) << std::endl;
                const std::string kernelCode = AlpakaOp(*fOperators[id]).Generate_GPU_Kernel_ALPAKA(std::to_string(id), idDynParamNames);
                Utils::TraceGeneration(*this, opLabel + ": generating its kernel (" + std::to_string(kernelCode.size()) + " characters)");
                fGC += kernelCode;
@@ -1327,7 +1330,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          for (size_t id = 0; id < fOperators.size(); id++) {
             if (fFusion.skip.count(id)) continue;
             const std::string initCode = AlpakaOp(*fOperators[id]).GenerateInitCode_GPU_ALPAKA();
-            const std::string opLabel = "operator " + std::to_string(id) + " (" + toString(fOperators[id]->GetKind()) + ")";
+            const std::string opLabel = "operator " + std::to_string(id) + " (" + OperatorKindToString.at(fOperators[id]->GetKind()) + ")";
             Utils::TraceGeneration(*this, opLabel + ": " + (initCode.empty() ? std::string("no init code") : "init code of " + std::to_string(initCode.size()) + " characters"));
             if (!initCode.empty())
                fGC += Utils::DebugLogCode(*this, Utils::DebugLiteral("initializing " + opLabel)) + initCode;
@@ -1506,16 +1509,17 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
                fGC += "FusedEltwiseKernel" + sfx + " fusedEltwiseKernel" + sfx + ";\n";
             }
          } else {
-            if (single_initialized_operators.find(fOperators[id]->GetKind()) != single_initialized_operators.end()) {
+            if (fOperators[id]->GetKind() != OperatorKind::UNDEFINED &&
+                single_initialized_operators.find(fOperators[id]->GetKind()) != single_initialized_operators.end()) {
                if (registered_operators.find(kernelKey(id)) == registered_operators.end()) {
                   if (fVerbose)
-                     std::cout << "Declaring ALPAKA kernel for operator " << toString(fOperators[id]->GetKind()) << std::endl;
+                     std::cout << "Declaring ALPAKA kernel for operator " << OperatorKindToString.at(fOperators[id]->GetKind()) << std::endl;
                   fGC += AlpakaOp(*fOperators[id]).Generate_GPU_Kernel_Definitions_ALPAKA(std::to_string(id));
                   registered_operators.insert(kernelKey(id));
                }
             } else {
                if (fVerbose)
-                  std::cout << "Declaring ALPAKA kernel for operator " << toString(fOperators[id]->GetKind()) << std::endl;
+                  std::cout << "Declaring ALPAKA kernel for operator " << OperatorKindToString.at(fOperators[id]->GetKind()) << std::endl;
                fGC += AlpakaOp(*fOperators[id]).Generate_GPU_Kernel_Definitions_ALPAKA(std::to_string(id));
             }
          }
