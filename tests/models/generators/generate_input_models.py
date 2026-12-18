@@ -5633,6 +5633,24 @@ def make_IdentityWeightOutput():
     return _model(graph, opset=13, ir_version=10, producer_name="onnx-example")
 
 
+def make_Reshape_MinusOne_DynShape():
+    nodes = [
+        helper.make_node("Reshape", ["input", "shape"], ["output"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "reshape_minusone_dynshape_test",
+        inputs=[
+            _vi("input", FLOAT, ["N", 3, 4]),
+        ],
+        outputs=[
+            _vi("output", FLOAT, ["M", 4]),
+        ],
+        initializer=[_tensor("shape", INT64, [2], [-1, 4])],
+    )
+    return _model(graph, opset=18, ir_version=10, producer_name="onnx-example")
+
+
 def make_ReshapeAlias():
     nodes = [
         helper.make_node("Mul", ["x", "x"], ["prod"], name="mul_0"),
@@ -6046,6 +6064,7 @@ MODELS = {
     "Range_ConstantFolding": make_Range_ConstantFolding,
     "ReshapeAlias": make_ReshapeAlias,
     "ReshapeAliasGraphOutput": make_ReshapeAliasGraphOutput,
+    "Reshape_MinusOne_DynShape": make_Reshape_MinusOne_DynShape,
     "Reciprocal": make_Reciprocal,
     "ReduceMax": make_ReduceMax,
     "ReduceMean": make_ReduceMean,
