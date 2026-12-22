@@ -77,9 +77,9 @@ public:
       choice is made here, at generation time, so the kernel holds a single formula. */
    std::string GpuExpr(const std::string &v) const {
       if (fApproximate == "tanh")
-         return "T(0.5) * " + v + " * (T(1) + tanh(T(0.7978845608028654) * (" + v + " + T(0.044715) * " + v + " * " +
+         return "T(0.5) * " + v + " * (T(1) + tanh(acc, T(0.7978845608028654) * (" + v + " + T(0.044715) * " + v + " * " +
                 v + " * " + v + ")))";
-      return "T(0.5) * " + v + " * (T(1) + erf(" + v + " * T(0.7071067811865475)))";
+      return "T(0.5) * " + v + " * (T(1) + erf(acc, " + v + " * T(0.7071067811865475)))";
    }
 
    std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {

@@ -69,7 +69,7 @@ public:
       op += "ALPAKA_FN_ACC void operator()(TAcc const & acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements) const {\n";
       op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
       op += "if(idx < numElements) {\n";
-      op += "out[idx] = static_cast<T>(1) / (static_cast<T>(1) + exp(-data[idx]));\n";
+      op += "out[idx] = static_cast<T>(1) / (static_cast<T>(1) + exp(acc, -data[idx]));\n";
       op += "}\n";
       op += "}\n";
       op += "};\n";
@@ -111,7 +111,7 @@ public:
 
    bool IsElementwise() const override { return !fHasStridedInput; }
    std::string GetElementwiseExpr(const std::string& v) const override {
-      return "static_cast<T>(1) / (static_cast<T>(1) + exp(-(" + v + ")))";
+      return "static_cast<T>(1) / (static_cast<T>(1) + exp(acc, -(" + v + ")))";
    }
 
    void UpdateFusableTensorName(std::string fusable_tensor_name, const std::function<void(const std::string&)>& removal_func){

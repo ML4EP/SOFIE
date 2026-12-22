@@ -71,7 +71,7 @@ public:
          return GenerateStridedUnaryKernel(
             "SeluStridedKernel", "SELU",
             [](const std::string &v) {
-               return "gamma * ((" + v + " > T(0) ? " + v + " : T(0)) + ((alpha * (exp(" + v + ") - T(1))) < T(0) ? (alpha * (exp(" +
+               return "gamma * ((" + v + " > T(0) ? " + v + " : T(0)) + ((alpha * (exp(acc, " + v + ") - T(1))) < T(0) ? (alpha * (exp(acc, " +
                       v + ") - T(1))) : T(0)))";
             },
             ", T alpha, T gamma");
@@ -83,7 +83,7 @@ public:
       op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
       op += "if (idx < numElements) {\n";
       op += "T x = data[idx];\n";
-      op += "T inner = alpha * (exp(x) - T(1));\n";
+      op += "T inner = alpha * (exp(acc, x) - T(1));\n";
       op += "out[idx] = gamma * ((x > T(0) ? x : T(0)) + (inner < T(0) ? inner : T(0)));\n";
       op += "}\n";
       op += "}\n";
