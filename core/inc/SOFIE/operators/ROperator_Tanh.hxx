@@ -66,7 +66,7 @@ public:
 
    bool IsElementwise() const override { return !fHasStridedInput; }
    std::string GetElementwiseExpr(const std::string& v) const override {
-      return "tanh(" + v + ")";
+      return "tanh(acc, " + v + ")";
    }
 
    std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {
@@ -79,7 +79,7 @@ public:
       op += "template<typename TAcc, typename T>\n";
       op += "ALPAKA_FN_ACC void operator()(TAcc const& acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements) const {\n";
       op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
-      op += "if (idx < numElements) { out[idx] = tanh(data[idx]); }\n";
+      op += "if (idx < numElements) { out[idx] = tanh(acc, data[idx]); }\n";
       op += "}\n";
       op += "};\n";
       return op;

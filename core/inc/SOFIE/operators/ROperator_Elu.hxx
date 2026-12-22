@@ -83,7 +83,7 @@ public:
       if (fHasStridedInput)
          return GenerateStridedUnaryKernel(
             "EluStridedKernel", "ELU",
-            [](const std::string &v) { return v + " >= T(0) ? " + v + " : alpha * (exp(" + v + ") - T(1))"; },
+            [](const std::string &v) { return v + " >= T(0) ? " + v + " : alpha * (exp(acc, " + v + ") - T(1))"; },
             ", T alpha");
       std::string op;
       op = "\n//------ ELU_KERNEL_ALPAKA\n";
@@ -91,7 +91,7 @@ public:
       op += "template<typename TAcc, typename T>\n";
       op += "ALPAKA_FN_ACC void operator()(TAcc const& acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements, T alpha) const {\n";
       op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
-      op += "if (idx < numElements) { out[idx] = data[idx] >= T(0) ? data[idx]:alpha * (exp(data[idx]) - T(1)); }\n";
+      op += "if (idx < numElements) { out[idx] = data[idx] >= T(0) ? data[idx]:alpha * (exp(acc, data[idx]) - T(1)); }\n";
       op += "}\n";
       op += "};\n";
       return op;
