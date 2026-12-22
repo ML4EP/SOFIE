@@ -1928,6 +1928,17 @@ TEST(ONNX, ConvResidualAdd)
    expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
 }
 
+// A 1D Add after a bias-less Conv broadcasts along the last spatial axis (W),
+// not the channel axis (C), so it must not be fused as a Conv bias.
+TEST(ONNX, ConvAdd1DBroadcast)
+{
+   SofieReference ref = readReference("ConvAdd1DBroadcast");
+
+   ASSERT_RUN(std::vector<float>, ConvAdd1DBroadcast, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, NonZeroTwice)
 {
    std::vector<uint8_t> input = {0, 1, 0, 1, 1, 0, 0, 0, 1, 0, 1, 1};

@@ -1060,22 +1060,6 @@ onnx::NodeProto ResolveNodeInputs(const RModelParser_ONNX &parser, const onnx::N
 
 } // anonymous namespace
 
-namespace {
-
-bool IsConvBiasAdd(const onnx::GraphProto &graph, const onnx::NodeProto &convnode, const onnx::NodeProto &addnode)
-{
-   if (convnode.input_size() > 2 || addnode.input_size() != 2)
-      return false;
-   const std::string &added = (addnode.input(0) == convnode.output(0)) ? addnode.input(1) : addnode.input(0);
-   for (int i = 0; i < graph.initializer_size(); i++) {
-      if (graph.initializer(i).name() == added)
-         return graph.initializer(i).dims_size() == 1;
-   }
-   return false;
-}
-
-} // namespace
-
 // Parse an operator
 std::unique_ptr<ROperator>
 RModelParser_ONNX::ParseOperator(const size_t i, const onnx::GraphProto &graphproto, const std::vector<size_t> &nodes, const std::vector<int> & children)
@@ -1198,11 +1182,6 @@ RModelParser_ONNX::ParseOperator(const size_t i, const onnx::GraphProto &graphpr
       } else if (op_type == "MatMul") {
          if (childNode.op_type() == "Add" && childNode.input_size() == 2) {
             fFusedOperators[idx2] = {EFusedOp::kMatMulAdd, idx};
-            return nullptr;
-         }
-      } else if (op_type == "Conv" || op_type == "ConvTranspose") {
-         if (childNode.op_type() == "Add" && IsConvBiasAdd(graphproto, nodeproto, childNode)) {
-            fFusedOperators[idx2] = {op_type == "Conv" ? EFusedOp::kConvAdd : EFusedOp::kConvTransAdd, idx};
             return nullptr;
          }
       } else if (op_type == "Gemm") {
