@@ -5571,6 +5571,34 @@ def make_ClipInt():
     return _model(graph, opset=18, ir_version=10, producer_name="onnx-example")
 
 
+def make_ClipOpset10():
+    # before opset 11 the bounds are attributes, e.g. ReLU6 exported by PyTorch
+    nodes = [
+        helper.make_node("Clip", ["input"], ["output"], name="clip_0", min=0.0, max=6.0),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "clip_opset10",
+        inputs=[_vi("input", FLOAT, [2, 3])],
+        outputs=[_vi("output", FLOAT, [2, 3])],
+    )
+    return _model(graph, opset=10, ir_version=7, producer_name="onnx-example")
+
+
+def make_ClipOpset10MaxOnly():
+    # only the upper bound is given, so there is no clipping from below
+    nodes = [
+        helper.make_node("Clip", ["input"], ["output"], name="clip_0", max=6.0),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "clip_opset10_max_only",
+        inputs=[_vi("input", FLOAT, [2, 3])],
+        outputs=[_vi("output", FLOAT, [2, 3])],
+    )
+    return _model(graph, opset=10, ir_version=7, producer_name="onnx-example")
+
+
 def make_TanhDynShape():
     nodes = [
         helper.make_node("Tanh", ["input"], ["output"], name="tanh_0"),
@@ -5902,6 +5930,8 @@ MODELS = {
     "Cast": make_Cast,
     "Clip": make_Clip,
     "ClipInt": make_ClipInt,
+    "ClipOpset10": make_ClipOpset10,
+    "ClipOpset10MaxOnly": make_ClipOpset10MaxOnly,
     "Comparison_broadcast": make_Comparison_broadcast,
     "Comparison_broadcast_3d": make_Comparison_broadcast_3d,
     "ComplexTopK": make_ComplexTopK,
