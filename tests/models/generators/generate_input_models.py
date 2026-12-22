@@ -5457,6 +5457,26 @@ def make_ConvResidualAdd():
     return _model(graph, opset=13, ir_version=10, producer_name="onnx-example")
 
 
+def make_ConvAdd1DBroadcast():
+    nodes = [
+        helper.make_node(
+            "Conv", ["x", "w"], ["c"], name="conv_0", kernel_shape=[1, 1], pads=[0, 0, 0, 0], strides=[1, 1]
+        ),
+        helper.make_node("Add", ["c", "b"], ["y"], name="add_0"),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "conv_add_1d_broadcast",
+        inputs=[_vi("x", FLOAT, [1, 2, 1, 2])],
+        outputs=[_vi("y", FLOAT, [1, 2, 1, 2])],
+        initializer=[
+            helper.make_tensor("w", FLOAT, [2, 2, 1, 1], [1.0, 0.0, 0.0, 1.0]),
+            helper.make_tensor("b", FLOAT, [2], [10.0, 100.0]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=10, producer_name="onnx-example")
+
+
 def make_NonZeroTwice():
     nodes = [
         helper.make_node("NonZero", ["data"], ["nz1"], name="nonzero_1"),
@@ -5909,6 +5929,7 @@ MODELS = {
     "Constant": make_Constant,
     "ConvAddRelu": make_ConvAddRelu,
     "ConvResidualAdd": make_ConvResidualAdd,
+    "ConvAdd1DBroadcast": make_ConvAdd1DBroadcast,
     "ConvSharedInput": make_ConvSharedInput,
     "ConvTranspose1d": make_ConvTranspose1d,
     "ConvTransposeSharedInput": make_ConvTransposeSharedInput,
@@ -6708,6 +6729,7 @@ TEST_INPUTS = {
     "Constant": [],
     "ConvAddRelu": [f32(np.arange(-7.0, 9.0), (1, 1, 4, 4))],
     "ConvResidualAdd": [rand_f32(31, (1, 2, 4, 4))],
+    "ConvAdd1DBroadcast": [f32([1.0, 2.0, 3.0, 4.0], (1, 2, 1, 2))],
     "ConvSharedInput": [rand_f32(32, (1, 2, 4, 4))],
     "ConvTranspose1d": [f32(np.arange(0.0, 3.0), (1, 1, 3))],
     "ConvTranspose2d": [f32(np.arange(0.0, 9.0), (1, 1, 3, 3))],
