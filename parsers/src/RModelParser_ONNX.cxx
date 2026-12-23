@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cstring>
+#include <limits>
 #include "SOFIE/utils/SOFIE_common.hxx"
 
 
@@ -193,6 +195,8 @@ std::shared_ptr<void> RModelParser_ONNX::GetInitializedTensorData(onnx::TensorPr
 {
 
    std::shared_ptr<void> data(malloc(tensor_size), free);
+   if (tensor_size != 0 && !data)
+      throw std::bad_alloc();
 
    if (tensorproto->data_location() != onnx::TensorProto::EXTERNAL) {
       if (tensorproto->raw_data().size() > 0) {
@@ -237,10 +241,19 @@ std::shared_ptr<void> RModelParser_ONNX::GetInitializedTensorData(onnx::TensorPr
       std::string location;
       size_t offset = 0, buffer_size = 0;
 
+      auto parseSize = [&](const std::string &key, const std::string &value) {
+         size_t result = 0;
+         const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result);
+         if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size())
+            throw std::runtime_error("SOFIE ONNX : invalid external data " + key + " for tensor " +
+                                     tensorproto->name());
+         return result;
+      };
+
       for (const auto &kv : tensorproto->external_data()) {
          if (kv.key() == "location")  location = kv.value();
-         else if (kv.key() == "offset") offset = std::stoull(kv.value());
-         else if (kv.key() == "length") buffer_size = std::stoull(kv.value());
+         else if (kv.key() == "offset") offset = parseSize(kv.key(), kv.value());
+         else if (kv.key() == "length") buffer_size = parseSize(kv.key(), kv.value());
       }
 
       std::string dataFileName = fDataFileName;
@@ -256,6 +269,10 @@ std::shared_ptr<void> RModelParser_ONNX::GetInitializedTensorData(onnx::TensorPr
 
       if (buffer_size != tensor_size)
          throw std::runtime_error("SOFIE ONNX : invalid stored data size vs tensor size");
+      if (offset > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max()) ||
+          buffer_size > static_cast<std::uintmax_t>(std::numeric_limits<std::streamsize>::max()))
+         throw std::runtime_error("SOFIE ONNX : external data range is not representable for tensor " +
+                                  tensorproto->name());
 
       if (fDataFile.is_open() && fOpenedDataFileName != dataFileName)
          fDataFile.close();
@@ -266,8 +283,15 @@ std::shared_ptr<void> RModelParser_ONNX::GetInitializedTensorData(onnx::TensorPr
          fOpenedDataFileName = dataFileName;
       }
 
-      fDataFile.seekg(offset);
-      fDataFile.read(reinterpret_cast<char *>(data.get()), buffer_size);
+      // A previous failed read may have left this cached stream at EOF.
+      fDataFile.clear();
+      if (!fDataFile.seekg(static_cast<std::streamoff>(offset)))
+         throw std::runtime_error("SOFIE ONNX : failed to seek external data for tensor " + tensorproto->name() +
+                                  " in file " + dataFileName);
+      if (buffer_size != 0 &&
+          !fDataFile.read(reinterpret_cast<char *>(data.get()), static_cast<std::streamsize>(buffer_size)))
+         throw std::runtime_error("SOFIE ONNX : failed to read complete external data for tensor " +
+                                  tensorproto->name() + " in file " + dataFileName);
       CopyLEToHost(data.get(), data.get(), buffer_size, tensor_type);
    }
 
