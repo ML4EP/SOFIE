@@ -44,6 +44,19 @@ ExternalFloatTensor(const std::string &name, std::uint64_t dim, std::uint64_t of
    return out;
 }
 
+std::string ExternalFloatTensorWithMetadata(const std::string &offset, const std::string &length)
+{
+   std::string out;
+   AppendVarintField(out, 1, 2);
+   AppendVarintField(out, 2, 1);
+   AppendBytesField(out, 8, "w");
+   AppendBytesField(out, 13, StringEntry("location", "extdata_metadata.bin"));
+   AppendBytesField(out, 13, StringEntry("offset", offset));
+   AppendBytesField(out, 13, StringEntry("length", length));
+   AppendVarintField(out, 14, 1);
+   return out;
+}
+
 void WriteModelFile(const std::string &fileName, const std::vector<std::string> &initializers,
                     const std::string &firstTensorName)
 {
@@ -246,6 +259,74 @@ TEST(SOFIEParser, MissingExternalDataFileThrows)
 
    RModelParser_ONNX parser;
    EXPECT_THROW(parser.Parse("extdataD.onnx"), std::runtime_error);
+}
+
+TEST(SOFIEParser, TruncatedExternalDataThrows)
+{
+   WriteDataFile("extdata_truncated.bin", {1.f});
+   WriteModelFile("extdata_truncated.onnx", {ExternalFloatTensor("w", 2, 0, "extdata_truncated.bin")}, "w");
+
+   RModelParser_ONNX parser;
+   EXPECT_THROW(parser.Parse("extdata_truncated.onnx"), std::runtime_error);
+}
+
+TEST(SOFIEParser, EmptyExternalDataThrows)
+{
+   WriteDataFile("extdata_empty.bin", {});
+   WriteModelFile("extdata_empty.onnx", {ExternalFloatTensor("w", 2, 0, "extdata_empty.bin")}, "w");
+
+   RModelParser_ONNX parser;
+   EXPECT_THROW(parser.Parse("extdata_empty.onnx"), std::runtime_error);
+}
+
+TEST(SOFIEParser, ExternalDataOffsetAtOrBeyondEndThrows)
+{
+   WriteDataFile("extdata_past_end.bin", {1.f, 2.f});
+   for (std::uint64_t offset : {8u, 16u}) {
+      SCOPED_TRACE(offset);
+      WriteModelFile("extdata_past_end.onnx", {ExternalFloatTensor("w", 2, offset, "extdata_past_end.bin")}, "w");
+      RModelParser_ONNX parser;
+      EXPECT_THROW(parser.Parse("extdata_past_end.onnx"), std::runtime_error);
+   }
+}
+
+TEST(SOFIEParser, ExternalDataMetadataRequiresUnsignedDecimalIntegers)
+{
+   WriteDataFile("extdata_metadata.bin", {1.f, 2.f});
+   for (const std::string value : {"", "-0", "+0", " 0", "0junk", "18446744073709551616"}) {
+      SCOPED_TRACE(value);
+      WriteModelFile("extdata_metadata.onnx", {ExternalFloatTensorWithMetadata(value, "8")}, "w");
+      RModelParser_ONNX parser;
+      EXPECT_THROW(parser.Parse("extdata_metadata.onnx"), std::runtime_error);
+   }
+   for (const std::string value : {"", "-8", "+8", " 8", "8junk", "18446744073709551616"}) {
+      SCOPED_TRACE(value);
+      WriteModelFile("extdata_metadata.onnx", {ExternalFloatTensorWithMetadata("0", value)}, "w");
+      RModelParser_ONNX parser;
+      EXPECT_THROW(parser.Parse("extdata_metadata.onnx"), std::runtime_error);
+   }
+}
+
+TEST(SOFIEParser, UnrepresentableExternalDataOffsetThrows)
+{
+   WriteDataFile("extdata_metadata.bin", {1.f, 2.f});
+   WriteModelFile("extdata_metadata.onnx", {ExternalFloatTensorWithMetadata("18446744073709551615", "8")}, "w");
+
+   RModelParser_ONNX parser;
+   EXPECT_THROW(parser.Parse("extdata_metadata.onnx"), std::runtime_error);
+}
+
+TEST(SOFIEParser, ParserCanReadSameExternalFileAfterTruncatedRead)
+{
+   const std::vector<float> values{1.f, 2.f};
+   WriteDataFile("extdata_recovery.bin", values);
+   WriteModelFile("extdata_recovery_bad.onnx", {ExternalFloatTensor("w", 3, 0, "extdata_recovery.bin")}, "w");
+   WriteModelFile("extdata_recovery_good.onnx", {ExternalFloatTensor("w", 2, 0, "extdata_recovery.bin")}, "w");
+
+   RModelParser_ONNX parser;
+   EXPECT_THROW(parser.Parse("extdata_recovery_bad.onnx"), std::runtime_error);
+   RModel model = parser.Parse("extdata_recovery_good.onnx");
+   EXPECT_EQ(model.GetTensorData<float>("w"), values);
 }
 
 TEST(SOFIEParser, GemmBroadcastsABiasThatDoesNotHaveTheOutputShape)
