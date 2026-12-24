@@ -310,9 +310,11 @@ public:
       op += "std::int32_t const warpId = static_cast<std::int32_t>(tid) / warpSize;\n";
       op += "std::int32_t const nWarps = " + P + " / warpSize;\n\n";
 
-      // one K-list per warp, sized for 32-wide warps; 64-wide wavefronts use the first half
-      op += "auto& wVals = alpaka::declareSharedVar<T[(" + P + " / 32) * " + K + "], __COUNTER__>(acc);\n";
-      op += "auto& wInds = alpaka::declareSharedVar<int64_t[(" + P + " / 32) * " + K + "], __COUNTER__>(acc);\n\n";
+      // one K-list per warp, sized for the narrowest warp: 32 lanes on CUDA and HIP (64-wide
+      // wavefronts use the first half), down to 8 for SYCL sub-groups
+      op += "constexpr std::size_t minWarpSize = alpaka::accMatchesTags<TAcc, alpaka::TagGpuCudaRt, alpaka::TagGpuHipRt> ? 32 : 8;\n";
+      op += "auto& wVals = alpaka::declareSharedVar<T[(" + P + " / minWarpSize) * " + K + "], __COUNTER__>(acc);\n";
+      op += "auto& wInds = alpaka::declareSharedVar<int64_t[(" + P + " / minWarpSize) * " + K + "], __COUNTER__>(acc);\n\n";
 
       // each thread keeps the best K of the elements it scans, sorted best first
       op += "T myV[" + K + "]; int64_t myI[" + K + "];\n";
@@ -341,6 +343,9 @@ public:
       op += "myV[p] = laneId < nWarps ? wVals[laneId * " + K + " + p] : " + worst + ";\n";
       op += "myI[p] = laneId < nWarps ? wInds[laneId * " + K + " + p] : -1;\n";
       op += "}\n";
+      // narrow warps leave more lists than lanes: each lane also takes every warpSize-th list after its own
+      op += "for (std::int32_t w = laneId + warpSize; w < nWarps; w += warpSize)\n";
+      op += "mergeBestK_" + fNVal + "(myV, myI, &wVals[w * " + K + "], &wInds[w * " + K + "]);\n";
       op += emitWarpMerge();
       op += "if (laneId == 0) {\n";
       op += "for (std::size_t s = 0; s < topKCount; ++s) {\n";
