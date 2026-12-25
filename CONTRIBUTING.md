@@ -10,8 +10,8 @@ We welcome contributions of all kinds, including new operator implementations, G
 
 ### 1. Prerequisites
 
-- **Core & CPU Tests**: **CMake** >= 3.21, a **C++20-capable compiler** (GCC >= 11, Clang >= 14), and GoogleTest (fetched or system-installed).
-- **GPU / Portability Tests (`ENABLE_ALPAKA_TESTS=ON`)**: Requires the **alpaka** portability library and the target backend toolkit (**CUDA Toolkit** >= 11.8, **ROCm/HIP** >= 5.0, or OpenMP/TBB).
+- **Core Build & CPU Execution**: **CMake** >= 3.21, a **C++20-capable compiler** (GCC >= 11, Clang >= 14), and GoogleTest (for unit tests, fetched or system-installed).
+- **GPU / Portability Backends**: Requires the **alpaka** portability library and the target backend toolkit (**CUDA Toolkit** >= 11.8, **ROCm/HIP** >= 5.0, or OpenMP/TBB) for building and running GPU-accelerated code and tests (`ENABLE_ALPAKA_TESTS=ON`).
 - **Test Model Generation (Optional)**: Python 3 with `onnx`, `torch`, and `numpy` when generating or updating ONNX test models.
 
 ### 2. Branching Strategy
