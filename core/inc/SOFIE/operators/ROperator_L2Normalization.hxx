@@ -35,7 +35,10 @@ private:
       std::ostringstream stream;
       stream << std::setprecision(std::numeric_limits<T>::max_digits10) << value;
 
-      if (stream.str().find('.') == std::string::npos)
+      const std::string formatted = stream.str();
+      if (formatted.find('.') == std::string::npos &&
+          formatted.find('e') == std::string::npos &&
+          formatted.find('E') == std::string::npos)
          stream << ".";
 
       if constexpr (std::is_same_v<T, float>)
@@ -113,12 +116,13 @@ public:
          out << GenerateStridedOffsetLambda("op_" + opName, fNX, fShapeX);
       out << "for (std::size_t vectorIdx = 0; vectorIdx < " << fNumVectors << "; ++vectorIdx) {\n";
       out << "const std::size_t base = vectorIdx * " << fVectorLength << ";\n";
-      out << "float sumSquares = 0.0f;\n";
+      const std::string typeName = TensorType<T>::Name();
+      out << typeName << " sumSquares = static_cast<" << typeName << ">(0);\n";
       out << "for (std::size_t elementIdx = 0; elementIdx < " << fVectorLength << "; ++elementIdx) {\n";
-      out << "const float value = " << readX << ";\n";
+      out << "const " << typeName << " value = " << readX << ";\n";
       out << "sumSquares += value * value;\n";
       out << "}\n";
-      out << "float norm = std::sqrt(sumSquares);\n";
+      out << typeName << " norm = std::sqrt(sumSquares);\n";
       out << "norm = norm < " << epsilon << " ? " << epsilon << " : norm;\n";
       out << "for (std::size_t elementIdx = 0; elementIdx < " << fVectorLength << "; ++elementIdx)\n";
       out << "tensor_" << fNY << "[base + elementIdx] = " << readX << " / norm;\n";
