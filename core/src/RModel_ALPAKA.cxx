@@ -145,7 +145,9 @@ void RModel::GenerateInitializedTensorInfo_GPU_ALPAKA() {
    }
 
    for (auto &i : fInitializedTensors) {
-      if (!fUseWeightFile || i.second.IsConstantTensor()) {
+      if (i.second.IsNotWritable()) continue;
+      if (!fUseWeightFile || i.second.IsConstantTensor() ||
+          (fWeightFile == WeightFileType::Text && i.second.type() != ETensorType::FLOAT)) {
          if (i.second.type() == ETensorType::FLOAT)
             fGC += GenerateConstantTensorCode<float>(i);
          else if (i.second.type() == ETensorType::INT64)
@@ -158,9 +160,8 @@ void RModel::GenerateInitializedTensorInfo_GPU_ALPAKA() {
             fGC += GenerateConstantTensorCode<uint8_t>(i);
       }
 
-         size_t length = ConvertShapeToLength(i.second.shape());
-         fGC += DeclareDeviceTensor_GPU_ALPAKA(i.first, i.second.type(), std::to_string(length));
-
+      size_t length = ConvertShapeToLength(i.second.shape());
+      fGC += DeclareDeviceTensor_GPU_ALPAKA(i.first, i.second.type(), std::to_string(length));
    }
 }
 
@@ -194,7 +195,9 @@ void RModel::GenerateTemporaryInitializedTensorContainers_GPU_ALPAKA()
       fGC += "// temporary initialized tensors for loading weights\n";
 
    for (auto &i : fInitializedTensors) {
-      if (fUseWeightFile && !i.second.IsConstantTensor()) {
+      if (i.second.IsNotWritable()) continue;
+      if (fUseWeightFile && i.second.IsWeightTensor() &&
+          (fWeightFile == WeightFileType::Safetensors || i.second.type() == ETensorType::FLOAT)) {
          // case of tensors which are read from a file
          size_t length = ConvertShapeToLength(i.second.shape());
          fGC += "std::vector<" + ConvertOutputTypeToString(i.second.type()) + "> tensor_" + i.first + "(" +
@@ -1293,11 +1296,16 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
    if (fUseSession) {
       std::string sessionName = "Session";
 
+      const bool useSafetensors = fUseWeightFile && fWeightFile == WeightFileType::Safetensors;
+      const bool weightlessSafetensors = !fUseWeightFile && fWeightFile == WeightFileType::Safetensors;
+
       std::string fileName;
       if (fUseWeightFile) {
          fileName = fName;
          if (fWeightFile == WeightFileType::Text)
             fileName += ".dat";
+         else if (fWeightFile == WeightFileType::Safetensors)
+            fileName += ".safetensors";
       }
 
       // ---- build constructor body into a temporary string ----
@@ -1310,8 +1318,11 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          GenerateTemporaryInitializedTensorContainers_GPU_ALPAKA();
          if (fUseWeightFile) {
             fGC += "\n//--- reading weights from file\n";
-            fGC += Utils::DebugLogCode(*this, "\"reading the weights from file \" + filename");
-            ReadInitializedTensorsFromFile();
+            if (useSafetensors)
+               fGC += Utils::DebugLogCode(*this, "\"reading the weights from safetensors blob (\" + std::to_string(weights_blob.size) + \" bytes)\"");
+            else
+               fGC += Utils::DebugLogCode(*this, "\"reading the weights from file \" + filename");
+            ReadInitializedTensorsFromFile("tensor_");
             fGC += "\n";
          }
          MoveInitializedTensorsToBuffers_ALPAKA();
@@ -1399,7 +1410,8 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
          for (auto &p : ctorParamNames)
             initArgs += ", " + p;
 
-         std::string initParams = fCustomMemory ? "MemoryProvider const &sofieMemory, std::string filename" : "std::string filename";
+         const std::string weightInitParam = useSafetensors ? "SafetensorsBlob weights_blob" : "std::string filename";
+         std::string initParams = fCustomMemory ? "MemoryProvider const &sofieMemory, " + weightInitParam : weightInitParam;
          for (auto &p : ctorParamNames)
             initParams += ", size_t " + p;
 
@@ -1425,6 +1437,21 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             fGC += "}\n";
          }
 
+         if (useSafetensors) {
+            AddNeededHelperFunction("SafetensorsBlob");
+            AddNeededStdLib("iterator");
+            fGC += "\n// read the whole safetensors weights file into memory\n";
+            fGC += "static std::string LoadWeightsFromFile(const std::string &filename) {\n";
+            fGC += "std::ifstream f(filename, std::ios::binary);\n";
+            fGC += "if (!f.is_open()) {\n";
+            fGC += "   throw std::runtime_error(\"sofie failed to open file \" + filename + \" for input weights\");\n";
+            fGC += "}\n";
+            fGC += "return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());\n";
+            fGC += "}\n";
+         } else if (weightlessSafetensors) {
+            AddNeededHelperFunction("SafetensorsBlob");
+         }
+
          fGC += "\n// load the weights, allocate the device buffers and plan the memory pool\n";
          fGC += "void InitSession(" + initParams + ") {\n";
          fGC += ctorBody;
@@ -1434,7 +1461,8 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
 
          const std::string nameArg = fUseWeightFile ? "std::string filename = \"" + fileName + "\"" : "std::string filename = \"\"";
          const std::string memParam = fCustomMemory ? "MemoryProvider sofieMemory, " : "";
-         const std::string initCall = std::string("InitSession(") + (fCustomMemory ? "sofieMemory, " : "") + "filename" + initArgs + ");\n";
+         const std::string memArg = fCustomMemory ? "sofieMemory, " : "";
+         const std::string initCall = "InitSession(" + memArg + (useSafetensors ? "weights_blob" : "filename") + initArgs + ");\n";
          const std::string memInit = fCustomMemory && !fSubGraphs.empty() ? "fMemory(sofieMemory)" : "";
          auto initList = [&](std::vector<std::string> members) {
             if (OpNeedsBlas)
@@ -1447,33 +1475,41 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
             return list;
          };
 
-         if (fExternalStream && !fIsSubGraph) {
-            fGC += "\n// native CUDA/HIP stream type of the accelerator queue\n";
-            fGC += "using NativeStream = decltype(std::declval<QueueAcc const&>().getNativeHandle());\n\n";
-            fGC += "// constructor wrapping a native CUDA/HIP stream as a non-owning queue: the stream must outlive the session\n";
-            fGC += "// and belong to the current device\n";
-            fGC += sessionName + "(NativeStream stream, " + memParam + nameArg + ctorParams + ")" + initList({"queue(stream)"}) + "\n{\n";
-            fGC += initCall;
-            fGC += "}\n\n";
-         } else {
-            if (!fExternalStream) {
-               // (1) default-queue constructor
-               fGC += "\n// constructor using the default queue\n";
-               fGC += "\n" + sessionName + "(" + memParam + nameArg + ctorParams + ")" + initList({}) + "\n{\n";
+         auto emitConstructors = [&](const std::string &comment, const std::string &leadParam,
+                                     const std::string &leadArg, const std::vector<std::string> &members) {
+            fGC += "\n// " + comment + "\n";
+            if (useSafetensors) {
+               fGC += sessionName + "(" + leadParam + memParam + nameArg + ctorParams + ")\n";
+               fGC += ": " + sessionName + "(" + leadArg + memArg + "SafetensorsBlob{LoadWeightsFromFile(filename)}" + initArgs + ") {}\n\n";
+               fGC += "// " + comment + " using weights already loaded in memory\n";
+               fGC += sessionName + "(" + leadParam + memParam + "SafetensorsBlob weights_blob" + ctorParams + ")" + initList(members) + "\n{\n";
                fGC += initCall;
                fGC += "}\n\n";
+            } else {
+               fGC += sessionName + "(" + leadParam + memParam + nameArg + ctorParams + ")" + initList(members) + "\n{\n";
+               fGC += initCall;
+               fGC += "}\n\n";
+               if (weightlessSafetensors) {
+                  fGC += "// " + comment + " for weights that are provided later\n";
+                  fGC += sessionName + "(" + leadParam + memParam + "SafetensorsBlob" + ctorParams + ")\n";
+                  fGC += ": " + sessionName + "(" + leadArg + memArg + "std::string{}" + initArgs + ") {}\n\n";
+               }
             }
+         };
 
-            // (2) external-queue constructor
-            fGC += "// constructor using an external queue\n";
-            fGC += sessionName + "(QueueAcc& extQueue, " + memParam + nameArg + ctorParams + ")";
-            if (fExternalStream)
-               fGC += initList({"queue(extQueue)"});
-            else
-               fGC += initList({"devAcc(alpaka::getDev(extQueue))", "queue(extQueue)"});
-            fGC += "\n{\n";
-            fGC += initCall;
-            fGC += "}\n\n";
+         if (fExternalStream && !fIsSubGraph) {
+            fGC += "\n// native CUDA/HIP stream type of the accelerator queue\n";
+            fGC += "using NativeStream = decltype(std::declval<QueueAcc const&>().getNativeHandle());\n";
+            emitConstructors(
+               "constructor wrapping a native CUDA/HIP stream as a non-owning queue: the stream must outlive the session and belong to the current device",
+               "NativeStream stream, ", "stream, ", {"queue(stream)"});
+         } else {
+            if (!fExternalStream) {
+               emitConstructors("constructor using the default queue", "", "", {});
+            }
+            emitConstructors("constructor using an external queue", "QueueAcc& extQueue, ", "extQueue, ",
+                             fExternalStream ? std::vector<std::string>{"queue(extQueue)"}
+                                             : std::vector<std::string>{"devAcc(alpaka::getDev(extQueue))", "queue(extQueue)"});
          }
 
          if (fCustomMemory) {
@@ -1613,6 +1649,10 @@ void RModel::GenerateGPU_ALPAKA(std::underlying_type_t<Options> options, int bat
    if (static_cast<std::underlying_type_t<Options>>(Options::kNoWeightFile) & options) {
       fUseWeightFile = false;
       fWeightFile = WeightFileType::None;
+   }
+   if (static_cast<std::underlying_type_t<Options>>(Options::kSafetensorsWeightFile) & options) {
+      fUseWeightFile = true;
+      fWeightFile = WeightFileType::Safetensors;
    }
    if (fUseWeightFile && !fUseSession) {
       throw std::runtime_error(

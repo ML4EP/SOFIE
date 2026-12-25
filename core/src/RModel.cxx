@@ -1827,7 +1827,7 @@ void RModel::Generate(std::underlying_type_t<Options> options, int batchSize, bo
    }
 }
 
-void RModel::ReadInitializedTensorsFromFile() {
+void RModel::ReadInitializedTensorsFromFile(const std::string &safetensorsTargetPrefix) {
     // generate the code to read initialized tensors from a text data file
     if (fWeightFile == WeightFileType::Text) {
         // check if there are tensors to write
@@ -1879,8 +1879,8 @@ void RModel::ReadInitializedTensorsFromFile() {
                                       " cannot be read from a safetensors payload");
           }
           std::string length = std::to_string(ConvertShapeToLength(i.second.shape()));
-          fGC += "sofie_weights_reader.Read(\"" + tensor_name + "\", fTensor_" + i.first + ", " + length + ", \"" +
-                 dtype + "\");\n";
+          fGC += "sofie_weights_reader.Read(\"" + tensor_name + "\", " + safetensorsTargetPrefix + i.first + ", " +
+                 length + ", \"" + dtype + "\");\n";
        }
     }
 }
