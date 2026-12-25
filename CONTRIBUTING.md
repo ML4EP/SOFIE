@@ -31,8 +31,7 @@ We welcome contributions of all kinds, including new operator implementations, G
   - Operators reside in `core/inc/SOFIE/operators/ROperator_<Name>.hxx`.
   - GPU-supported operators must inherit from `ROperator_ALPAKA` (`core/inc/SOFIE/operators/ROperator_ALPAKA.hxx`).
   - Assign an explicit `OperatorKind` enum value in `core/inc/SOFIE/operators/ROperator.hxx` and initialize `fKind` in constructors.
-  - Implement `Generate_GPU_Kernel_ALPAKA`, `Generate_GPU_Kernel_Definitions_ALPAKA`, and `Generate_GPU_ALPAKA`.
-  - When applicable, support strided input layout using `GenerateStridedUnaryKernel` / `GenerateStridedUnaryLaunch`.
+  - For GPU-supported operators, implement `Generate_GPU_Kernel_ALPAKA`, `Generate_GPU_Kernel_Definitions_ALPAKA`, and `Generate_GPU_ALPAKA` (and support strided input layout via `GenerateStridedUnaryKernel` / `GenerateStridedUnaryLaunch` where applicable).
 - **Memory Safety**:
   - Memory buffers for GPU execution must declare whether they are temporary intermediates or persistent across session inferences via `GetPersistentTensorNames_GPU_ALPAKA()`.
   - Respect custom memory pool and external stream options (`Options::kCustomMemory`, `Options::kExternalStream`).
