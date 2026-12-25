@@ -457,11 +457,10 @@ std::string ROperator_ConvTranspose<T>::Generate(std::string OpName)
              << fShapeY[1] << "," << oHeight << "," << oWidth << ",";
          if (fDim == 1)
             out << "1, " << fAttrKernelShape[0] << ",0,0," << fAttrPads[0] << "," << fAttrPads[1] << ",1,"
-                << fAttrStrides[0] << ",1," << fAttrDilations[0];
+                << fAttrStrides[0] << ",1,1";
          else
             out << fAttrKernelShape[0] << "," << fAttrKernelShape[1] << "," << fAttrPads[0] << "," << fAttrPads[2]
-                << "," << fAttrPads[1] << "," << fAttrPads[3] << "," << fAttrStrides[0] << "," << fAttrStrides[1] << ","
-                << fAttrDilations[0] << "," << fAttrDilations[1];
+                << "," << fAttrPads[1] << "," << fAttrPads[3] << "," << fAttrStrides[0] << "," << fAttrStrides[1] << ",1,1";
          out << ", tensor_" << fNY << " + out_offset);\n\n ";
       } else {
          throw std::runtime_error("SOFIE 3D Conv Transpose not yet supported");
@@ -497,11 +496,10 @@ std::string ROperator_ConvTranspose<T>::Generate(std::string OpName)
              << fShapeY[1] << "," << oHeight << "," << oWidth << ",";
          if (fDim == 1)
             out << "1, " << fAttrKernelShape[0] << ",0,0," << fAttrPads[0] << "," << fAttrPads[1] << ",1,"
-                << fAttrStrides[0] << ",1," << fAttrDilations[0];
+                << fAttrStrides[0] << ",1,1";
          else
             out << fAttrKernelShape[0] << "," << fAttrKernelShape[1] << "," << fAttrPads[0] << "," << fAttrPads[2]
-                << "," << fAttrPads[1] << "," << fAttrPads[3] << "," << fAttrStrides[0] << "," << fAttrStrides[1] << ","
-                << fAttrDilations[0] << "," << fAttrDilations[1];
+                << "," << fAttrPads[1] << "," << fAttrPads[3] << "," << fAttrStrides[0] << "," << fAttrStrides[1] << ",1,1";
          out << ", tensor_" << fNY << " + out_offset);\n\n ";
       } else {
          throw std::runtime_error("SOFIE 3D Conv Transpose not yet supported");
