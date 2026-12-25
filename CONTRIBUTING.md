@@ -40,7 +40,8 @@ We welcome contributions of all kinds, including new operator implementations, G
 
 ### Commit Messages
 
-We follow the [Conventional Commits](https://www.conventionalcommits.org/) specification for commit messages and PR titles.
+- Follow the [Conventional Commits](https://www.conventionalcommits.org/) specification for commit messages and PR titles.
+- Keep distinct logical changes in separate, atomic commits rather than bundling everything into a single commit, making code review and debugging (`git bisect`) easier.
 
 ### AI-Assisted Contributions Policy
 
