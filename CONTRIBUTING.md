@@ -16,8 +16,8 @@ We welcome contributions of all kinds, including new operator implementations, G
 
 ### 2. Branching Strategy
 
-- Active development targeting heterogeneous GPU / alpaka features is based on the **`gpu/alpaka`** branch.
-- Branch off the latest `upstream/gpu/alpaka` using a short, descriptive branch name aligned with the [Conventional Commits](https://www.conventionalcommits.org/) categories.
+- Development currently targets **`gpu/alpaka`** as the default branch until `#2` is merged; once `#2` is merged, **`main`** will serve as the default branch for all development (CPU and GPU alike).
+- Branch off the latest upstream default branch (`gpu/alpaka`, or `main` after `#2`) using a short, descriptive branch name aligned with the [Conventional Commits](https://www.conventionalcommits.org/) categories.
 
 ---
 
