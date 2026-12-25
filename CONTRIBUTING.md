@@ -77,5 +77,5 @@ Inspired by [ROOT's contributor policy](https://github.com/root-project/root/pul
 
 ### PR Checklist & CI
 
-- Target the `gpu/alpaka` branch and fill out the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md).
-- GPU tests run on self-hosted ML4EP runners (`ml4ep-l40s`, `ml4ep-h100`, `ml4ep-w7900`, `ml4ep-mi300x`) when triggered by maintainers (`sanjibansg`, `lmoneta`) via `/runtest` comments, so please validate CPU tests locally first.
+- Target the current default branch (`gpu/alpaka`, or `main` once `#2` is merged) and fill out the [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md).
+- Contributors are encouraged to build and run both CPU and GPU tests locally before opening a PR; maintainers can additionally trigger CI runs on PRs as needed.
