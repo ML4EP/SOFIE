@@ -301,17 +301,18 @@ namespace SOFIE{
          }
 
          // remove appended or prepended value of 1 in Y
-         if (prependOne) {
-            if (fIsDynamic)
-               fShapeY.erase(fShapeY.begin());
-            else
-               shapeY.erase(shapeY.begin());
-         }
          if (appendOne) {
-            if (fIsDynamic)
-               fShapeY.erase(fShapeY.end()-1);
-            else
-               shapeY.erase(shapeY.end()-1);
+            fShapeY.erase(fShapeY.end() - 1);
+            if (!fIsDynamic)
+               shapeY.erase(shapeY.end() - 1);
+         }
+         if (prependOne) {
+            // The prepended 1 for a 1D left operand is at the second-to-last axis
+            // after rank alignment (or the last axis if appendOne already removed N).
+            size_t pos = appendOne ? fShapeY.size() - 1 : fShapeY.size() - 2;
+            fShapeY.erase(fShapeY.begin() + pos);
+            if (!fIsDynamic)
+               shapeY.erase(shapeY.begin() + pos);
          }
 
          bool canFold = !fIsDynamic
