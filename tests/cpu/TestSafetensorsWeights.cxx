@@ -458,3 +458,77 @@ TEST(SOFIESafetensors, NonIntegerOffsetsThrow)
    const std::string header = R"({"tensor_W":{"dtype":"F32","shape":[2,3],"data_offsets":[0,24.0]}})";
    EXPECT_TRUE(BlobSessionConstructorThrows("safetensors_mul", MakeSafetensorsPayload(header, std::string(24, '\0'))));
 }
+
+TEST(SOFIESafetensors, AlpakaSafetensorsCodegen)
+{
+   SOFIE_SKIP_ON_BIG_ENDIAN;
+   WriteMulModelFile("safetensors_alpaka_mul.onnx", {2, 3}, kWeights);
+   RModelParser_ONNX parser;
+   RModel model = parser.Parse("safetensors_alpaka_mul.onnx");
+   model.GenerateGPU_ALPAKA(Options::kSafetensorsWeightFile);
+   model.OutputGenerated();
+
+   const std::string code = model.ReturnGenerated();
+   EXPECT_NE(code.find("#include <fstream>"), std::string::npos);
+   EXPECT_NE(code.find("#include <iterator>"), std::string::npos);
+   EXPECT_NE(code.find("struct SafetensorsBlob"), std::string::npos);
+   EXPECT_NE(code.find("class SafetensorsReader"), std::string::npos);
+   EXPECT_NE(code.find("LoadWeightsFromFile"), std::string::npos);
+   EXPECT_NE(code.find("safetensors_alpaka_mul.safetensors"), std::string::npos);
+   EXPECT_NE(code.find("InitSession(SafetensorsBlob weights_blob)"), std::string::npos);
+   EXPECT_NE(code.find("SafetensorsReader sofie_weights_reader(weights_blob);"), std::string::npos);
+   EXPECT_NE(code.find("sofie_weights_reader.Read(\"tensor_W\", tensor_W, 6, \"F32\");"), std::string::npos);
+   EXPECT_EQ(code.find("fTensor_W"), std::string::npos);
+
+   std::ifstream weightsFile("safetensors_alpaka_mul.safetensors", std::ios::binary);
+   EXPECT_TRUE(weightsFile.good());
+}
+
+TEST(SOFIESafetensors, AlpakaWeightlessModelCodegen)
+{
+   SOFIE_SKIP_ON_BIG_ENDIAN;
+   WriteTwoInputMulModelFile("safetensors_alpaka_weightless.onnx", {2, 3});
+   RModelParser_ONNX parser;
+   RModel model = parser.Parse("safetensors_alpaka_weightless.onnx");
+   model.GenerateGPU_ALPAKA(Options::kSafetensorsWeightFile);
+
+   const std::string code = model.ReturnGenerated();
+   EXPECT_NE(code.find("struct SafetensorsBlob"), std::string::npos);
+   EXPECT_NE(code.find("Session(SafetensorsBlob)"), std::string::npos);
+   EXPECT_EQ(code.find("class SafetensorsReader"), std::string::npos);
+   EXPECT_EQ(code.find("LoadWeightsFromFile"), std::string::npos);
+}
+
+TEST(SOFIESafetensors, AlpakaSafetensorsWithOtherOptions)
+{
+   SOFIE_SKIP_ON_BIG_ENDIAN;
+   WriteMulModelFile("safetensors_alpaka_opts.onnx", {2, 3}, kWeights);
+   const auto st = static_cast<std::underlying_type_t<Options>>(Options::kSafetensorsWeightFile);
+   auto opt = [](Options o) { return static_cast<std::underlying_type_t<Options>>(o); };
+
+   {
+      RModelParser_ONNX parser;
+      RModel model = parser.Parse("safetensors_alpaka_opts.onnx");
+      EXPECT_NO_THROW(model.GenerateGPU_ALPAKA(st | opt(Options::kDebug) | opt(Options::kExternalStream) |
+                                               opt(Options::kCustomMemory) | opt(Options::kStridedInput)));
+      const std::string code = model.ReturnGenerated();
+      EXPECT_NE(code.find("InitSession(MemoryProvider const &sofieMemory, SafetensorsBlob weights_blob"),
+                std::string::npos);
+      EXPECT_NE(code.find("weights_blob.size"), std::string::npos);
+      EXPECT_EQ(code.find("\"reading the weights from file \" + filename"), std::string::npos);
+      EXPECT_NE(code.find("Session(NativeStream stream, MemoryProvider sofieMemory, SafetensorsBlob weights_blob"),
+                std::string::npos);
+   }
+
+   {
+      RModelParser_ONNX parser;
+      RModel model = parser.Parse("safetensors_alpaka_opts.onnx");
+      EXPECT_THROW(model.GenerateGPU_ALPAKA(st | opt(Options::kNoSession)), std::runtime_error);
+   }
+
+   {
+      RModelParser_ONNX parser;
+      RModel model = parser.Parse("safetensors_alpaka_opts.onnx");
+      EXPECT_THROW(model.GenerateGPU_ALPAKA(st | opt(Options::kKernelOnly)), std::runtime_error);
+   }
+}

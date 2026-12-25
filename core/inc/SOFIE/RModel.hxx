@@ -302,7 +302,7 @@ public:
    const std::vector<std::string> &GetOutputTensorNames() const { return fOutputTensorNames; }
    const std::vector<std::string> & GetDimShapeNames() const { return fDimShapeNames; }
 
-   void ReadInitializedTensorsFromFile();
+   void ReadInitializedTensorsFromFile(const std::string &safetensorsTargetPrefix = "fTensor_");
    long WriteInitializedTensorsToFile(std::string filename = "");
    void WriteInitializedTensorsToStream(std::ostream &os);
    std::string WriteInitializedTensorsToBuffer();
