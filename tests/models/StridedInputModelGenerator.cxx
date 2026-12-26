@@ -497,6 +497,12 @@ int main()
          return model;
       },
       "StridedGeluTanh");
+   Emit([] { return BuildSingleOp<ROperator_Erf<float>>("StridedErf", ETensorType::FLOAT); }, "StridedErf");
+   Emit([] { return BuildSingleOp<ROperator_Swish>("StridedSwish", ETensorType::FLOAT); }, "StridedSwish");
+   Emit([] { return BuildSingleOp<ROperator_HardSigmoid<float>>("StridedHardSigmoid", ETensorType::FLOAT, 0.2f, 0.5f); },
+        "StridedHardSigmoid");
+   Emit([] { return BuildSingleOp<ROperator_HardSwish<float>>("StridedHardSwish", ETensorType::FLOAT); },
+        "StridedHardSwish");
    Emit(
       [] {
          RModel model("StridedClip", "now");
