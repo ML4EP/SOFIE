@@ -2,14 +2,14 @@
 #define SOFIE_ROPERATOR_HARDSIGMOID
 
 #include "SOFIE/utils/SOFIE_common.hxx"
-#include "SOFIE/operators/ROperator.hxx"
+#include "SOFIE/operators/ROperator_ALPAKA.hxx"
 #include "SOFIE/RModel.hxx"
 
 #include <sstream>
 namespace SOFIE {
 
 template <typename T>
-class ROperator_HardSigmoid final : public ROperator {
+class ROperator_HardSigmoid final : public ROperator_ALPAKA {
 
 private:
    float fAlpha = 0.2;
@@ -76,6 +76,54 @@ public:
    }
 
    std::vector<std::string> GetStdLibs() override { return {std::string("algorithm")}; }
+
+   std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {
+      if (fHasStridedInput)
+         return GenerateStridedUnaryKernel(
+            "HardSigmoidStridedKernel", "HARD_SIGMOID",
+            [](const std::string &v) { return "fmax(T(0), fmin(T(1), alpha * " + v + " + beta))"; },
+            ", T alpha, T beta");
+      std::string op;
+      op = "\n//------ HARD_SIGMOID_KERNEL_ALPAKA\n";
+      op += "struct HardSigmoidKernel {\n";
+      op += "template<typename TAcc, typename T>\n";
+      op += "ALPAKA_FN_ACC void operator()(TAcc const& acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements, T alpha, T beta) const {\n";
+      op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
+      op += "if (idx < numElements) { out[idx] = fmax(T(0), fmin(T(1), alpha * data[idx] + beta)); }\n";
+      op += "}\n";
+      op += "};\n";
+      return op;
+   }
+
+   std::string Generate_GPU_Kernel_Definitions_ALPAKA(std::string /*opName*/) override {
+      if (fHasStridedInput)
+         return "HardSigmoidStridedKernel hardSigmoidStridedKernel;\n";
+      return "HardSigmoidKernel hardSigmoidKernel;\n";
+   }
+
+   std::string Generate_GPU_ALPAKA(std::string OpName) override {
+      OpName = "op_" + OpName;
+      if (fShape.empty()) {
+         throw std::runtime_error("SOFIE HardSigmoid called to Generate_GPU_ALPAKA without being initialized");
+      }
+      std::stringstream args;
+      args << ", static_cast<float>(" << std::setprecision(std::numeric_limits<float>::max_digits10) << fAlpha
+           << "), static_cast<float>(" << std::setprecision(std::numeric_limits<float>::max_digits10) << fBeta << ")";
+      if (fHasStridedInput)
+         return GenerateStridedUnaryLaunch(OpName, "hardSigmoidStridedKernel", "HARD_SIGMOID", fNX, fNY,
+                                           ConvertShapeToDim(fShape), args.str());
+      std::stringstream out;
+      std::string length = std::to_string(ConvertShapeToLength(fShape));
+      out << "\n//------ HARD_SIGMOID_GPU_ALPAKA\n";
+      out << "auto const elementsPerGrid_" << fNX << " = Vec::all(Idx{" << length << "});\n";
+      out << "auto const workDiv_" << fNX << " = sofie_workdiv(elementsPerGrid_" << fNX << ");\n";
+      out << "auto task_" << OpName << " = alpaka::createTaskKernel<Acc>(workDiv_" << fNX
+          << ", hardSigmoidKernel, alpaka::getPtrNative(deviceBuf_" << fNX
+          << "), alpaka::getPtrNative(deviceBuf_" << fNY << "), static_cast<Idx>(" << length << ")" << args.str()
+          << ");\n";
+      out << "alpaka::enqueue(queue, task_" << OpName << ");\n";
+      return out.str();
+   }
 };
 
 }

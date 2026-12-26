@@ -2,7 +2,7 @@
 #define SOFIE_ROPERATOR_Erf
 
 #include "SOFIE/utils/SOFIE_common.hxx"
-#include "SOFIE/operators/ROperator.hxx"
+#include "SOFIE/operators/ROperator_ALPAKA.hxx"
 #include "SOFIE/RModel.hxx"
 
 #include <sstream>
@@ -10,7 +10,7 @@
 namespace SOFIE{
 
 template <typename T>
-class ROperator_Erf final : public ROperator
+class ROperator_Erf final : public ROperator_ALPAKA
 {
 
 private:
@@ -61,6 +61,47 @@ public:
    }
 
    std::vector<std::string> GetStdLibs() override { return { std::string("cmath") };}
+
+   std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {
+      if (fHasStridedInput)
+         return GenerateStridedUnaryKernel("ErfStridedKernel", "ERF",
+                                           [](const std::string &v) { return "erf(" + v + ")"; });
+      std::string op;
+      op = "\n//------ ERF_KERNEL_ALPAKA\n";
+      op += "struct ErfKernel {\n";
+      op += "template<typename TAcc, typename T>\n";
+      op += "ALPAKA_FN_ACC void operator()(TAcc const& acc, T const* __restrict__ data, T* __restrict__ out, std::size_t numElements) const {\n";
+      op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
+      op += "if (idx < numElements) { out[idx] = erf(data[idx]); }\n";
+      op += "}\n";
+      op += "};\n";
+      return op;
+   }
+
+   std::string Generate_GPU_Kernel_Definitions_ALPAKA(std::string /*opName*/) override {
+      if (fHasStridedInput)
+         return "ErfStridedKernel erfStridedKernel;\n";
+      return "ErfKernel erfKernel;\n";
+   }
+
+   std::string Generate_GPU_ALPAKA(std::string OpName) override {
+      OpName = "op_" + OpName;
+      if (fShape.empty()) {
+         throw std::runtime_error("SOFIE Erf called to Generate_GPU_ALPAKA without being initialized");
+      }
+      std::stringstream out;
+      std::string length = ConvertDimShapeToLength(fShape);
+      out << "\n//------ ERF_GPU_ALPAKA\n";
+      if (fHasStridedInput)
+         return GenerateStridedUnaryLaunch(OpName, "erfStridedKernel", "ERF", fNX, fNY, fShape);
+      out << "auto const elementsPerGrid_" << fNX << " = Vec::all(Idx{" << length << "});\n";
+      out << "auto const workDiv_" << fNX << " = sofie_workdiv(elementsPerGrid_" << fNX << ");\n";
+      out << "auto task_" << OpName << " = alpaka::createTaskKernel<Acc>(workDiv_" << fNX
+          << ", erfKernel, alpaka::getPtrNative(deviceBuf_" << fNX
+          << "), alpaka::getPtrNative(deviceBuf_" << fNY << "), static_cast<Idx>(" << length << "));\n";
+      out << "alpaka::enqueue(queue, task_" << OpName << ");\n";
+      return out.str();
+   }
    
 };
 

@@ -2,7 +2,7 @@
 #define SOFIE_ROPERATOR_EyeLike
 
 #include "SOFIE/utils/SOFIE_common.hxx"
-#include "SOFIE/operators/ROperator.hxx"
+#include "SOFIE/operators/ROperator_ALPAKA.hxx"
 #include "SOFIE/RModel.hxx"
 
 #include <sstream>
@@ -10,7 +10,7 @@
 
 namespace SOFIE{
 
-class ROperator_EyeLike final : public ROperator
+class ROperator_EyeLike final : public ROperator_ALPAKA
 {
 
 private:
@@ -56,7 +56,6 @@ public:
          throw std::runtime_error("SOFIE Operator EyeLike called to Generate without being initialized first");
       }
       auto length = ConvertShapeToLength(fShape);
-      auto stride = SOFIE::UTILITY::ComputeStrideFromShape(fShape);
       std::stringstream out;
       out << "///--------EyeLike operator\n" << std::endl;
       // add a dummy statement to avoid warning for unused input
@@ -69,6 +68,48 @@ public:
       out << "if (j >= 0 && j < " << fShape[1] << ")\n";
       out << "tensor_" << fNY << "[i * " << fShape[1] << "+ j] = 1;\n";
       out << "}\n";
+      return out.str();
+   }
+
+   std::vector<std::string> GetStdLibs() override { return { std::string("algorithm") }; }
+
+   std::string Generate_GPU_Kernel_ALPAKA(std::string /*opName*/) override {
+      std::string op;
+      op = "\n//------ EYELIKE_KERNEL_ALPAKA\n";
+      op += "struct EyeLikeKernel {\n";
+      op += "template<typename TAcc, typename T>\n";
+      op += "ALPAKA_FN_ACC void operator()(TAcc const& acc, T* __restrict__ out, std::size_t rows, std::size_t cols, std::ptrdiff_t k) const {\n";
+      op += "const auto idx = alpaka::getIdx<alpaka::Grid, alpaka::Threads>(acc)[0];\n";
+      op += "const std::size_t numElements = rows * cols;\n";
+      op += "if (idx < numElements) {\n";
+      op += "const std::size_t row = idx / cols;\n";
+      op += "const std::size_t col = idx % cols;\n";
+      op += "out[idx] = (static_cast<std::ptrdiff_t>(col) == static_cast<std::ptrdiff_t>(row) + k) ? T(1) : T(0);\n";
+      op += "}\n";
+      op += "}\n";
+      op += "};\n";
+      return op;
+   }
+
+   std::string Generate_GPU_Kernel_Definitions_ALPAKA(std::string /*opName*/) override {
+      return "EyeLikeKernel eyeLikeKernel;\n";
+   }
+
+   std::string Generate_GPU_ALPAKA(std::string OpName) override {
+      OpName = "op_" + OpName;
+      if (fShape.empty()) {
+         throw std::runtime_error("SOFIE EyeLike called to Generate_GPU_ALPAKA without being initialized");
+      }
+      std::stringstream out;
+      std::string length = std::to_string(ConvertShapeToLength(fShape));
+      out << "\n//------ EYELIKE_GPU_ALPAKA\n";
+      out << "(void) deviceBuf_" << fNX << ";\n";
+      out << "auto const elementsPerGrid_" << OpName << " = Vec::all(Idx{" << length << "});\n";
+      out << "auto const workDiv_" << OpName << " = sofie_workdiv(elementsPerGrid_" << OpName << ");\n";
+      out << "auto task_" << OpName << " = alpaka::createTaskKernel<Acc>(workDiv_" << OpName
+          << ", eyeLikeKernel, alpaka::getPtrNative(deviceBuf_" << fNY << "), static_cast<Idx>(" << fShape[0]
+          << "), static_cast<Idx>(" << fShape[1] << "), static_cast<std::ptrdiff_t>(" << fk << "));\n";
+      out << "alpaka::enqueue(queue, task_" << OpName << ");\n";
       return out.str();
    }
 

@@ -3,7 +3,7 @@
 
 #include "SOFIE/RModel.hxx"
 #include "SOFIE/operators/ROperator_BasicUnary.hxx"
-#include "SOFIE/operators/ROperator_Erf.hxx"
+#include "SOFIE/operators/ROperator_InstanceNormalization.hxx"
 #include "SOFIE/operators/ROperator_Relu.hxx"
 #include "SOFIE/operators/ROperator_SubGraph.hxx"
 #include "SOFIE/operators/ROperator_Tile.hxx"
@@ -49,16 +49,32 @@ TEST(AlpakaOperatorSupport, OperatorWithAlpakaImplementationIsGenerated)
 
 TEST(AlpakaOperatorSupport, OperatorWithoutAlpakaImplementationIsRejected)
 {
-   auto model = BuildModel("AlpakaErf", std::make_unique<ROperator_Erf<float>>("X", "Y"));
+   RModel model("AlpakaInstanceNorm", "now");
+   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(1), Dim(3), Dim(5)});
+   model.AddInputTensorInfo("scale", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorInfo("bias", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorName("X");
+   model.AddInputTensorName("scale");
+   model.AddInputTensorName("bias");
+   model.AddOperator(std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "X", "scale", "bias", "Y"));
+   model.AddOutputTensorNameList({"Y"});
    const std::string error = GpuGenerationError(model);
    EXPECT_NE(error.find("has no alpaka implementation"), std::string::npos) << error;
-   EXPECT_NE(error.find("ROperator_Erf"), std::string::npos) << error;
-   EXPECT_NE(error.find("AlpakaErf"), std::string::npos) << error;
+   EXPECT_NE(error.find("ROperator_InstanceNormalization"), std::string::npos) << error;
+   EXPECT_NE(error.find("AlpakaInstanceNorm"), std::string::npos) << error;
 }
 
 TEST(AlpakaOperatorSupport, OperatorWithoutAlpakaImplementationIsGeneratedForTheCpu)
 {
-   auto model = BuildModel("CpuErf", std::make_unique<ROperator_Erf<float>>("X", "Y"));
+   RModel model("CpuInstanceNorm", "now");
+   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(1), Dim(3), Dim(5)});
+   model.AddInputTensorInfo("scale", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorInfo("bias", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorName("X");
+   model.AddInputTensorName("scale");
+   model.AddInputTensorName("bias");
+   model.AddOperator(std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "X", "scale", "bias", "Y"));
+   model.AddOutputTensorNameList({"Y"});
    EXPECT_NO_THROW(model.Generate(Options::kNoWeightFile));
 }
 
@@ -66,24 +82,29 @@ TEST(AlpakaOperatorSupport, OperatorWithoutAlpakaImplementationIsGeneratedForThe
 TEST(AlpakaOperatorSupport, OperatorOfASubGraphIsChecked)
 {
    auto thenGraph = std::make_unique<RModel>("then_branch", "now");
-   thenGraph->AddOperator(std::make_unique<ROperator_Erf<float>>("X", "then_out"));
+   thenGraph->AddOperator(
+      std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "X", "scale", "bias", "then_out"));
    thenGraph->AddOutputTensorNameList({"then_out"});
    auto elseGraph = std::make_unique<RModel>("else_branch", "now");
    elseGraph->AddOperator(std::make_unique<ROperator_Relu<float>>("X", "else_out"));
    elseGraph->AddOutputTensorNameList({"else_out"});
 
-   RModel model("AlpakaIfErf", "now");
+   RModel model("AlpakaIfInstanceNorm", "now");
    model.AddInputTensorInfo("cond", ETensorType::BOOL, std::vector<Dim>{Dim(1)});
-   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(3), Dim(5)});
+   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(1), Dim(3), Dim(5)});
+   model.AddInputTensorInfo("scale", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorInfo("bias", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
    model.AddInputTensorName("cond");
    model.AddInputTensorName("X");
+   model.AddInputTensorName("scale");
+   model.AddInputTensorName("bias");
    model.AddOperator(std::make_unique<ROperator_If>("cond", std::vector<std::string>{"Y"}, std::move(thenGraph),
                                                     std::move(elseGraph)));
    model.AddOutputTensorNameList({"Y"});
 
    const std::string error = GpuGenerationError(model);
    EXPECT_NE(error.find("has no alpaka implementation"), std::string::npos) << error;
-   EXPECT_NE(error.find("ROperator_Erf"), std::string::npos) << error;
+   EXPECT_NE(error.find("ROperator_InstanceNormalization"), std::string::npos) << error;
 }
 
 TEST(AlpakaOperatorSupport, CheckGPUOperatorsAcceptsSupportedModel)
@@ -96,12 +117,16 @@ TEST(AlpakaOperatorSupport, CheckGPUOperatorsAcceptsSupportedModel)
 
 TEST(AlpakaOperatorSupport, CheckGPUOperatorsListsAllMissingOperators)
 {
-   RModel model("CheckTwoErf", "now");
-   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(3), Dim(5)});
+   RModel model("CheckTwoInstanceNorm", "now");
+   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(1), Dim(3), Dim(5)});
+   model.AddInputTensorInfo("scale", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorInfo("bias", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
    model.AddInputTensorName("X");
-   model.AddOperator(std::make_unique<ROperator_Erf<float>>("X", "H"));
+   model.AddInputTensorName("scale");
+   model.AddInputTensorName("bias");
+   model.AddOperator(std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "X", "scale", "bias", "H"));
    model.AddOperator(std::make_unique<ROperator_Relu<float>>("H", "R"));
-   model.AddOperator(std::make_unique<ROperator_Erf<float>>("R", "Y"));
+   model.AddOperator(std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "R", "scale", "bias", "Y"));
    model.AddOutputTensorNameList({"Y"});
    testing::internal::CaptureStdout();
    EXPECT_FALSE(model.CheckGPUOperators());
@@ -109,23 +134,28 @@ TEST(AlpakaOperatorSupport, CheckGPUOperatorsListsAllMissingOperators)
    EXPECT_NE(report.find("operator 0"), std::string::npos) << report;
    EXPECT_EQ(report.find("operator 1"), std::string::npos) << report;
    EXPECT_NE(report.find("operator 2"), std::string::npos) << report;
-   EXPECT_NE(report.find("ROperator_Erf"), std::string::npos) << report;
+   EXPECT_NE(report.find("ROperator_InstanceNormalization"), std::string::npos) << report;
 }
 
 TEST(AlpakaOperatorSupport, CheckGPUOperatorsLooksIntoSubGraphs)
 {
    auto thenGraph = std::make_unique<RModel>("then_branch", "now");
-   thenGraph->AddOperator(std::make_unique<ROperator_Erf<float>>("X", "then_out"));
+   thenGraph->AddOperator(
+      std::make_unique<ROperator_InstanceNormalization<float>>(1e-5f, "X", "scale", "bias", "then_out"));
    thenGraph->AddOutputTensorNameList({"then_out"});
    auto elseGraph = std::make_unique<RModel>("else_branch", "now");
    elseGraph->AddOperator(std::make_unique<ROperator_Relu<float>>("X", "else_out"));
    elseGraph->AddOutputTensorNameList({"else_out"});
 
-   RModel model("CheckIfErf", "now");
+   RModel model("CheckIfInstanceNorm", "now");
    model.AddInputTensorInfo("cond", ETensorType::BOOL, std::vector<Dim>{Dim(1)});
-   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(3), Dim(5)});
+   model.AddInputTensorInfo("X", ETensorType::FLOAT, std::vector<Dim>{Dim(1), Dim(3), Dim(5)});
+   model.AddInputTensorInfo("scale", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
+   model.AddInputTensorInfo("bias", ETensorType::FLOAT, std::vector<Dim>{Dim(3)});
    model.AddInputTensorName("cond");
    model.AddInputTensorName("X");
+   model.AddInputTensorName("scale");
+   model.AddInputTensorName("bias");
    model.AddOperator(std::make_unique<ROperator_If>("cond", std::vector<std::string>{"Y"}, std::move(thenGraph),
                                                     std::move(elseGraph)));
    model.AddOutputTensorNameList({"Y"});
