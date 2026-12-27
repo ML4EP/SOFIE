@@ -186,6 +186,62 @@ std::string GenerateDottedNameCode(const std::string &fileName)
    return code.str();
 }
 
+std::string IntAttribute(const std::string &name, std::int64_t value)
+{
+   std::string out;
+   AppendBytesField(out, 1, name);
+   AppendVarintField(out, 3, static_cast<std::uint64_t>(value));
+   AppendVarintField(out, 20, 2);
+   return out;
+}
+
+std::string StringAttribute(const std::string &name, const std::string &value)
+{
+   std::string out;
+   AppendBytesField(out, 1, name);
+   AppendBytesField(out, 4, value);
+   AppendVarintField(out, 20, 3);
+   return out;
+}
+
+// the message of the exception thrown for a model with one DepthToSpace node, empty if there is none
+std::string DepthToSpaceError(const std::vector<std::string> &inputShape, const std::vector<std::string> &attributes)
+{
+   std::string node;
+   AppendBytesField(node, 1, "X");
+   AppendBytesField(node, 2, "Y");
+   AppendBytesField(node, 3, "depth_to_space_0");
+   AppendBytesField(node, 4, "DepthToSpace");
+   for (const std::string &attribute : attributes)
+      AppendBytesField(node, 5, attribute);
+
+   std::string graph;
+   AppendBytesField(graph, 1, node);
+   AppendBytesField(graph, 2, "test_graph");
+   AppendBytesField(graph, 11, FloatValueInfo({"X", inputShape}));
+   AppendBytesField(graph, 12, FloatValueInfo({"Y", {}}));
+
+   std::string opset;
+   AppendVarintField(opset, 2, 13);
+   std::string model;
+   AppendVarintField(model, 1, 8);
+   AppendBytesField(model, 7, graph);
+   AppendBytesField(model, 8, opset);
+
+   const std::string fileName = "DepthToSpaceError.onnx";
+   std::ofstream file(fileName, std::ios::binary);
+   file.write(model.data(), model.size());
+   file.close();
+
+   try {
+      RModel rmodel = RModelParser_ONNX{}.Parse(fileName);
+      rmodel.Generate(Options::kNoWeightFile);
+   } catch (const std::runtime_error &e) {
+      return e.what();
+   }
+   return "";
+}
+
 }
 
 TEST(SOFIEParser, ExternalDataLocationRelativeToModelDirectory)
@@ -279,4 +335,23 @@ TEST(SOFIEParser, DottedTensorNameDoesNotCollideWithUndottedName)
    ASSERT_NO_THROW(code = GenerateDottedNameCode("dotted_names.onnx"));
    EXPECT_NE(code.find("tensor_input_1"), std::string::npos);
    EXPECT_NE(code.find("tensor_input1"), std::string::npos);
+}
+
+TEST(SOFIEParser, DepthToSpaceRejectsInvalidModels)
+{
+   const std::vector<std::string> shape = {"1", "8", "2", "3"};
+   auto expectError = [](const std::string &error, const std::string &expected) {
+      EXPECT_NE(error.find(expected), std::string::npos) << "error message: " << error;
+   };
+
+   EXPECT_EQ(DepthToSpaceError(shape, {IntAttribute("blocksize", 2)}), "");
+   EXPECT_EQ(DepthToSpaceError(shape, {StringAttribute("mode", "CRD"), IntAttribute("blocksize", 2)}), "");
+
+   expectError(DepthToSpaceError(shape, {}), "has no blocksize attribute");
+   expectError(DepthToSpaceError(shape, {IntAttribute("blocksize", 0)}), "invalid blocksize 0");
+   expectError(DepthToSpaceError(shape, {IntAttribute("blocksize", -2)}), "invalid blocksize -2");
+   expectError(DepthToSpaceError(shape, {IntAttribute("blocksize", 2), StringAttribute("mode", "RCD")}),
+               "invalid mode RCD");
+   expectError(DepthToSpaceError(shape, {IntAttribute("blocksize", 3)}), "not divisible by the squared blocksize 9");
+   expectError(DepthToSpaceError({"8", "2", "3"}, {IntAttribute("blocksize", 2)}), "must be 4D");
 }

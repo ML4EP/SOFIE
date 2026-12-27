@@ -5266,6 +5266,54 @@ def make_Tanh():
     return _model(graph, opset=9, ir_version=4, producer_name='pytorch', producer_version='1.11.0')
 
 
+def _depth_to_space_model(name, dtype, input_shape, output_shape, **attributes):
+    graph = helper.make_graph(
+        [helper.make_node('DepthToSpace', ['input'], ['output'], **attributes)],
+        name,
+        inputs=[_vi('input', dtype, input_shape)],
+        outputs=[_vi('output', dtype, output_shape)],
+    )
+    return _model(graph, opset=13, ir_version=8, producer_name='onnx-example')
+
+
+def make_DepthToSpaceDCR():
+    # no mode attribute: DCR is the default
+    return _depth_to_space_model('DepthToSpaceDCR', FLOAT, [2, 8, 2, 3], [2, 2, 4, 6], blocksize=2)
+
+
+def make_DepthToSpaceCRD():
+    return _depth_to_space_model('DepthToSpaceCRD', FLOAT, [2, 8, 2, 3], [2, 2, 4, 6], blocksize=2, mode='CRD')
+
+
+def make_DepthToSpaceBlock1():
+    return _depth_to_space_model('DepthToSpaceBlock1', FLOAT, [2, 3, 2, 3], [2, 3, 2, 3], blocksize=1)
+
+
+def make_DepthToSpaceBlock3():
+    return _depth_to_space_model('DepthToSpaceBlock3', INT64, [2, 18, 1, 2], [2, 2, 3, 6], blocksize=3, mode='DCR')
+
+
+def make_DepthToSpaceDynShape():
+    return _depth_to_space_model('DepthToSpaceDynShape', FLOAT, ['N', 'C', 'H', 'W'], [None] * 4,
+                                 blocksize=3, mode='CRD')
+
+
+def make_DepthToSpaceConstant():
+    # the input of DepthToSpace is an initializer, so its output is computed when the code is generated
+    nodes = [
+        helper.make_node('DepthToSpace', ['data'], ['blocks'], blocksize=2, mode='CRD'),
+        helper.make_node('Add', ['input', 'blocks'], ['output']),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'DepthToSpaceConstant',
+        inputs=[_vi('input', FLOAT, [1, 2, 2, 6])],
+        outputs=[_vi('output', FLOAT, [1, 2, 2, 6])],
+        initializer=[_tensor('data', FLOAT, [1, 8, 1, 3], [float(i) for i in range(24)])],
+    )
+    return _model(graph, opset=13, ir_version=8, producer_name='onnx-example')
+
+
 def make_Tile5D():
     nodes = [
         helper.make_node('Tile', ['input', 'repeats'], ['output']),
@@ -6082,6 +6130,12 @@ MODELS = {
     "Swish": make_Swish,
     "Tanh": make_Tanh,
     "TanhDynShape": make_TanhDynShape,
+    "DepthToSpaceBlock1": make_DepthToSpaceBlock1,
+    "DepthToSpaceBlock3": make_DepthToSpaceBlock3,
+    "DepthToSpaceConstant": make_DepthToSpaceConstant,
+    "DepthToSpaceCRD": make_DepthToSpaceCRD,
+    "DepthToSpaceDCR": make_DepthToSpaceDCR,
+    "DepthToSpaceDynShape": make_DepthToSpaceDynShape,
     "Tile5D": make_Tile5D,
     "TopK": make_TopK,
     "TopKLargestUnsorted": make_TopKLargestUnsorted,
@@ -7457,6 +7511,12 @@ TEST_INPUTS = {
     ],
 
     "TanhDynShape": [rand_f32(39, (2, 3))],
+    "DepthToSpaceBlock1": [f32(np.arange(36.0), (2, 3, 2, 3))],
+    "DepthToSpaceBlock3": [np.arange(72, dtype=np.int64).reshape(2, 18, 1, 2)],
+    "DepthToSpaceConstant": [f32(np.zeros(24), (1, 2, 2, 6))],
+    "DepthToSpaceCRD": [f32(np.arange(96.0), (2, 8, 2, 3))],
+    "DepthToSpaceDCR": [f32(np.arange(96.0), (2, 8, 2, 3))],
+    "DepthToSpaceDynShape": [f32(np.arange(216.0), (2, 18, 2, 3))],
     "Tile5D": [
         f32(
             [

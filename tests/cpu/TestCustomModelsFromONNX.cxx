@@ -1385,6 +1385,67 @@ TEST(ONNX, RangeWithDynShapeStartDelta)
 
    expectEqual(output, correct_output);
 }
+TEST(ONNX, DepthToSpaceDCR)
+{
+   SofieReference ref = readReference("DepthToSpaceDCR");
+
+   ASSERT_RUN(std::vector<float>, DepthToSpaceDCR, ref.f32("input0"));
+
+   EXPECT_EQ(output, ref.f32("output0"));
+   // same input as DepthToSpaceCRD, but the two modes order the channels differently
+   EXPECT_NE(output, readReference("DepthToSpaceCRD").f32("output0"));
+}
+
+TEST(ONNX, DepthToSpaceCRD)
+{
+   SofieReference ref = readReference("DepthToSpaceCRD");
+
+   ASSERT_RUN(std::vector<float>, DepthToSpaceCRD, ref.f32("input0"));
+
+   EXPECT_EQ(output, ref.f32("output0"));
+}
+
+TEST(ONNX, DepthToSpaceBlock1)
+{
+   SofieReference ref = readReference("DepthToSpaceBlock1");
+
+   ASSERT_RUN(std::vector<float>, DepthToSpaceBlock1, ref.f32("input0"));
+
+   EXPECT_EQ(output, ref.f32("output0"));
+}
+
+TEST(ONNX, DepthToSpaceBlock3)
+{
+   SofieReference ref = readReference("DepthToSpaceBlock3");
+
+   ASSERT_RUN(std::vector<int64_t>, DepthToSpaceBlock3, ref.i64("input0"));
+
+   EXPECT_EQ(output, ref.i64("output0"));
+}
+
+TEST(ONNX, DepthToSpaceConstant)
+{
+   SofieReference ref = readReference("DepthToSpaceConstant");
+
+   ASSERT_RUN(std::vector<float>, DepthToSpaceConstant, ref.f32("input0"));
+
+   EXPECT_EQ(output, ref.f32("output0"));
+}
+
+TEST(ONNX, DepthToSpaceDynShape)
+{
+   SofieReference ref = readReference("DepthToSpaceDynShape");
+   auto input = ref.f32("input0");
+
+   ASSERT_RUN_SESSION_ARGS(std::vector<float>, DepthToSpaceDynShape, ("", 2, 18, 2, 3), 2, 18, 2, 3, input);
+
+   EXPECT_EQ(output, ref.f32("output0"));
+
+   // 12 channels cannot be split in blocks of 3 x 3
+   SOFIE_DepthToSpaceDynShape::Session session("", 2, 18, 2, 3);
+   EXPECT_THROW(session.infer(2, 12, 2, 3, input.data()), std::runtime_error);
+}
+
 TEST(ONNX, Tile5D)
 {
    SofieReference ref = readReference("Tile5D");
