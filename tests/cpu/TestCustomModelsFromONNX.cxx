@@ -1565,6 +1565,41 @@ TEST(ONNX, Abs)
    expectNear(output, correct_output, DEFAULT_TOLERANCE);
 }
 
+TEST(ONNX, Round)
+{
+   SofieReference ref = readReference("Round");
+   auto const &expected = ref.f32("output0");
+
+   ASSERT_RUN(std::vector<float>, Round, ref.f32("input0"));
+
+   ASSERT_EQ(output.size(), expected.size());
+   for (size_t i = 0; i < output.size(); ++i) {
+      EXPECT_EQ(output[i], expected[i]) << "at output index " << i;
+      EXPECT_EQ(std::signbit(output[i]), std::signbit(expected[i])) << "at output index " << i;
+   }
+}
+
+TEST(ONNX, RoundSpecialValues)
+{
+   constexpr float inf = std::numeric_limits<float>::infinity();
+   std::vector<float> input(18, 0.f);
+   input[0] = -0.f;
+   input[1] = inf;
+   input[2] = -inf;
+   input[3] = std::numeric_limits<float>::quiet_NaN();
+
+   ASSERT_RUN(std::vector<float>, Round, input);
+
+   ASSERT_EQ(output.size(), input.size());
+   EXPECT_EQ(output[0], 0.f);
+   EXPECT_TRUE(std::signbit(output[0]));
+   EXPECT_EQ(output[1], inf);
+   EXPECT_EQ(output[2], -inf);
+   EXPECT_TRUE(std::isnan(output[3]));
+   EXPECT_EQ(output[4], 0.f);
+   EXPECT_FALSE(std::signbit(output[4]));
+}
+
 TEST(ONNX, Softplus)
 {
    std::vector<float> input({0.1f, -0.2f, 100.0f, 89.0f, 0.0f, 50.0f});
