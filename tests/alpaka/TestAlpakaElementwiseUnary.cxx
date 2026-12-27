@@ -23,6 +23,8 @@
 #include "models/onnx/references/Gelu.ref.hxx"
 #include "GeluTanh_FromONNX_GPU_ALPAKA.hxx"
 #include "models/onnx/references/GeluTanh.ref.hxx"
+#include "Round_FromONNX_GPU_ALPAKA.hxx"
+#include "models/onnx/references/Round.ref.hxx"
 
 TEST_F(SofieAlpakaTest, Sin)
 {
@@ -487,3 +489,39 @@ TEST_F(SofieAlpakaTest, GeluTanh)
     }
 }
 
+TEST_F(SofieAlpakaTest, Round)
+{
+    constexpr float TOLERANCE = DEFAULT_TOLERANCE;
+
+    // same input as the CPU Round test: halves go to the even neighbour
+    std::vector<float> input({
+        0.5f, 1.5f, 2.5f, -0.5f, -1.5f, -2.5f,
+        0.49999997f, 0.50000006f, 2.4999998f, 2.5000002f, -2.4999998f, -2.5000002f,
+        3.0f, -7.0f, 4194304.5f, 8388609.0f, -8388609.0f, 1e30f
+    });
+
+    auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{input.size()}));
+    float* input_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(input_h));
+    for (Idx i = 0; i < input.size(); ++i) input_ptr[i] = input[i];
+
+    auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{input.size()}));
+    alpaka::memcpy(queue, input_d, input_h);
+    alpaka::wait(queue);
+
+    constexpr size_t nOut = sizeof(Round_ExpectedOutput::outputs) / sizeof(float);
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{nOut}));
+
+    {
+        SOFIE_Round::Session<TestTag> session;
+        auto result = session.infer(input_d);
+        alpaka::wait(queue);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+
+    float* res_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+    float* correct = Round_ExpectedOutput::outputs;
+    for (size_t i = 0; i < nOut; ++i) {
+        EXPECT_LE(std::abs(res_ptr[i] - correct[i]), TOLERANCE) << "i=" << i;
+    }
+}

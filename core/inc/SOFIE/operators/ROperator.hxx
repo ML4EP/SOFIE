@@ -55,7 +55,8 @@ enum class OperatorKind {
    SDPA=35,
    MAMBA_SCAN=36,
    RWKV_WKV6=37,
-   GRIFFIN_RGLRU=38
+   GRIFFIN_RGLRU=38,
+   UNARY_ROUND=39
 };
 
 enum class EFusionMappingType {
@@ -98,6 +99,7 @@ inline const char* toString(OperatorKind kind) {
        case OperatorKind::UNARY_SOFTPLUS: return "UNARY_SOFTPLUS";
        case OperatorKind::UNARY_ATAN:     return "UNARY_ATAN";
        case OperatorKind::UNARY_FLOOR:    return "UNARY_FLOOR";
+       case OperatorKind::UNARY_ROUND:    return "UNARY_ROUND";
        case OperatorKind::UNDEFINED:  return "UNDEFINED";
        case OperatorKind::L2NORMALIZATION: return "L2NORMALIZATION";
        default:                       return "UNKNOWN";

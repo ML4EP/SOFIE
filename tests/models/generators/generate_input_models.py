@@ -4744,6 +4744,23 @@ def make_ReduceSumSquare():
     return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
 
 
+def make_Round():
+    nodes = [
+        helper.make_node('Round', ['input'], ['output']),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'Round',
+        inputs=[
+            _vi('input', FLOAT, [3, 6]),
+        ],
+        outputs=[
+            _vi('output', FLOAT, [3, 6]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name='onnx-example')
+
+
 def make_ScatterElements():
     nodes = [
         helper.make_node('ScatterElements', ['data', 'indices', 'updates'], ['output']),
@@ -6055,6 +6072,7 @@ MODELS = {
     "ReduceProd": make_ReduceProd,
     "ReduceSum": make_ReduceSum,
     "ReduceSumSquare": make_ReduceSumSquare,
+    "Round": make_Round,
     "ScatterElements": make_ScatterElements,
     "ScatterND_1": make_ScatterND_1,
     "ScatterND_2": make_ScatterND_2,
@@ -7293,6 +7311,19 @@ TEST_INPUTS = {
     "ReduceProd": [f32([5.0, 2.0, 3.0, 5.0, 5.0, 4.0], (1, 2, 3))],
     "ReshapeAlias": [rand_f32(42, (2, 3))],
     "ReshapeAliasGraphOutput": [rand_f32(43, (2, 3))],
+    "Round": [
+        f32(
+            [
+                # halves, which go to the even neighbour
+                0.5, 1.5, 2.5, -0.5, -1.5, -2.5,
+                # the floats next to a half
+                0.49999997, 0.50000006, 2.4999998, 2.5000002, -2.4999998, -2.5000002,
+                # integers and large values, 4194304.5 is a half
+                3.0, -7.0, 4194304.5, 8388609.0, -8388609.0, 1e30,
+            ],
+            (3, 6),
+        )
+    ],
     "Shape": [f32([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], (1, 2, 3))],
     "Slice": [rand_f32(1, (20, 10, 5))],
     "SliceIdentityAlias": [rand_f32(44, (2, 3))],

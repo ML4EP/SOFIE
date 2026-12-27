@@ -8,7 +8,7 @@
 
 namespace SOFIE {
 
-enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kAsinh, kAcosh, kAtanh };
+enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kRound, kAsinh, kAcosh, kAtanh };
 
 template <typename T, EBasicUnaryOperator Op>
 struct UnaryOpTraits {
@@ -84,6 +84,13 @@ struct UnaryOpTraits<T, EBasicUnaryOperator::kFloor> {
 };
 
 template <typename T>
+struct UnaryOpTraits<T, EBasicUnaryOperator::kRound> {
+   static std::string Name() { return "Round"; }
+   // ONNX rounds halves to the nearest even integer, std::round would round them away from zero
+   static std::string Op(const std::string &X) { return "std::nearbyint(" + X + ")"; }
+};
+
+template <typename T>
 struct UnaryOpTraits<T, EBasicUnaryOperator::kAsinh> {
    static std::string Name() { return "Asinh"; }
    static std::string Op(const std::string &X) { return "std::asinh(" + X + ")"; }
@@ -150,6 +157,9 @@ public:
                break;
             case EBasicUnaryOperator::kFloor:
                fKind = OperatorKind::UNARY_FLOOR;
+               break;
+            case EBasicUnaryOperator::kRound:
+               fKind = OperatorKind::UNARY_ROUND;
                break;
          }
          fInputTensorNames =  { fNX };
