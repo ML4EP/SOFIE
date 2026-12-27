@@ -72,6 +72,9 @@
 #include "DynamicNonZero_FromONNX_GPU_ALPAKA.hxx"
 
 #include "DynamicTranspose_FromONNX_GPU_ALPAKA.hxx"
+#include "DepthToSpaceDCR_FromONNX_GPU_ALPAKA.hxx"
+#include "DepthToSpaceCRD_FromONNX_GPU_ALPAKA.hxx"
+#include "DepthToSpaceDynShape_FromONNX_GPU_ALPAKA.hxx"
 #include "DynamicConcat_FromONNX_GPU_ALPAKA.hxx"
 #include "DynamicTile_FromONNX_GPU_ALPAKA.hxx"
 #include "DynamicGather_FromONNX_GPU_ALPAKA.hxx"
@@ -182,6 +185,76 @@ TEST_F(SofieAlpakaTest, DynamicTranspose)
                     EXPECT_LE(std::abs(got - expected), TOLERANCE) << "n=" << n << " p=" << p << " c=" << c;
                 }
     }
+}
+
+// the definition of DepthToSpace in the ONNX documentation, written as explicit loops
+static std::vector<float> depthToSpaceReference(const float* in, std::size_t N, std::size_t C, std::size_t H,
+                                                std::size_t W, std::size_t b, bool crd)
+{
+    const std::size_t D = C / (b * b);
+    std::vector<float> out(N * C * H * W);
+    for (std::size_t n = 0; n < N; ++n)
+        for (std::size_t d = 0; d < D; ++d)
+            for (std::size_t y = 0; y < H * b; ++y)
+                for (std::size_t x = 0; x < W * b; ++x) {
+                    const std::size_t block = (y % b) * b + x % b;
+                    const std::size_t c = crd ? d * b * b + block : block * D + d;
+                    out[((n * D + d) * H * b + y) * W * b + x] = in[((n * C + c) * H + y / b) * W + x / b];
+                }
+    return out;
+}
+
+TEST_F(SofieAlpakaTest, DepthToSpace)
+{
+    const std::size_t N = 2, C = 8, H = 2, W = 3, sz = N * C * H * W;
+
+    auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{sz}));
+    float* in_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(input_h));
+    for (Idx i = 0; i < sz; ++i) in_ptr[i] = static_cast<float>(i);
+
+    auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{sz}));
+    alpaka::memcpy(queue, input_d, input_h);
+    alpaka::wait(queue);
+
+    auto run = [&](auto &&session, bool crd) {
+        auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{sz}));
+        auto result = session.infer(input_d);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+
+        float* res = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+        const auto expected = depthToSpaceReference(in_ptr, N, C, H, W, 2, crd);
+        for (std::size_t i = 0; i < sz; ++i)
+            EXPECT_EQ(res[i], expected[i]) << "crd=" << crd << " i=" << i;
+    };
+    run(SOFIE_DepthToSpaceDCR::Session<TestTag>(), false);
+    run(SOFIE_DepthToSpaceCRD::Session<TestTag>(), true);
+}
+
+TEST_F(SofieAlpakaTest, DepthToSpaceDynShape)
+{
+    const std::size_t N = 2, C = 18, H = 2, W = 3, sz = N * C * H * W;
+
+    auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{sz}));
+    float* in_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(input_h));
+    for (Idx i = 0; i < sz; ++i) in_ptr[i] = static_cast<float>(i);
+
+    auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{sz}));
+    alpaka::memcpy(queue, input_d, input_h);
+    alpaka::wait(queue);
+
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{sz}));
+    {
+        SOFIE_DepthToSpaceDynShape::Session<TestTag> session("", N, C, H, W);
+        auto result = session.infer(N, C, H, W, input_d);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+
+    float* res = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+    const auto expected = depthToSpaceReference(in_ptr, N, C, H, W, 3, true);
+    for (std::size_t i = 0; i < sz; ++i)
+        EXPECT_EQ(res[i], expected[i]) << "i=" << i;
 }
 
 TEST_F(SofieAlpakaTest, Concat0D)

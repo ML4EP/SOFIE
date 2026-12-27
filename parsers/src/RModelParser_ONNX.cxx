@@ -39,6 +39,7 @@ void RegisterReduceParsers(RModelParser_ONNX &parser);
 extern ParserFuncSignature ParseBatchNormalization;
 extern ParserFuncSignature ParseConstant;
 extern ParserFuncSignature ParseTranspose;
+extern ParserFuncSignature ParseDepthToSpace;
 extern ParserFuncSignature ParseRelu;
 extern ParserFuncSignature ParseTanh;
 extern ParserFuncSignature ParseConv;
@@ -322,6 +323,7 @@ RModelParser_ONNX::RModelParser_ONNX() noexcept : fOperatorsMapImpl(std::make_un
    RegisterOperator("LogSoftmax", ParseSoftmax);
    RegisterOperator("Tanh", ParseTanh);
    RegisterOperator("Transpose", ParseTranspose);
+   RegisterOperator("DepthToSpace", ParseDepthToSpace);
    RegisterOperator("MatMul", ParseMatMul);
    RegisterOperator("LayerNormalization", ParseLayerNormalization);
    RegisterOperator("Expand", ParseExpand);

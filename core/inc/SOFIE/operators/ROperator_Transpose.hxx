@@ -19,11 +19,14 @@ class ROperator_Transpose final : public ROperator_ALPAKA
 private:
 
    std::vector<int64_t> fAttrPerm;
+   int64_t fBlockSize = 0;       // (for DepthToSpace) zero for a plain Transpose
+   bool fColumnRowDepth = false; // (for DepthToSpace) true for mode CRD, false for mode DCR
 
    std::string fNX;
    std::string fNY;
    std::vector<Dim> fShapeX;
    std::vector<Dim> fShapeY;
+   std::string fChannelParam;    // (for DepthToSpace) number of channels, if it is parametric
    bool fDynamicOutput = false;
    ETensorType fType = ETensorType::FLOAT;
 
@@ -36,9 +39,53 @@ public:
             fOutputTensorNames = { fNY };
    }
 
+   // for DepthToSpace, which is a Transpose of the input seen as a 6D tensor
+   ROperator_Transpose(int64_t blockSize, bool columnRowDepth, std::string nameData, std::string nameOutput):
+      ROperator_Transpose(std::vector<int64_t>{}, nameData, nameOutput) {
+            fBlockSize = blockSize;
+            fColumnRowDepth = columnRowDepth;
+   }
+
+   // DepthToSpace: replace fShapeX with its 6D view, set the matching permutation and return the 4D output shape
+   std::vector<Dim> InitializeDepthToSpace() {
+      if (fShapeX.size() != 4)
+         throw std::runtime_error("SOFIE DepthToSpace Op - input tensor " + fNX + " must be 4D, but its shape is " +
+                                  ConvertDimShapeToString(fShapeX));
+      const size_t b = fBlockSize;
+      const Dim n = fShapeX[0], c = fShapeX[1], h = fShapeX[2], w = fShapeX[3];
+      if (!c.isParam && c.dim % (b * b) != 0)
+         throw std::runtime_error("SOFIE DepthToSpace Op - number of channels " + c.GetVal() + " of input tensor " +
+                                  fNX + " is not divisible by the squared blocksize " + std::to_string(b * b));
+
+      auto timesBlock = [b](const Dim &d) {
+         return d.isParam ? Dim{"(" + d.param + " * " + std::to_string(b) + ")", static_cast<size_t>(-1)} : Dim{d.dim * b};
+      };
+      if (c.isParam)
+         fChannelParam = c.param;
+      const Dim depth = c.isParam ? Dim{"(" + c.param + " / " + std::to_string(b * b) + ")", static_cast<size_t>(-1)}
+                                  : Dim{c.dim / (b * b)};
+      if (fColumnRowDepth) {
+         fShapeX = {n, depth, Dim{b}, Dim{b}, h, w};
+         fAttrPerm = {0, 1, 4, 2, 5, 3};
+      } else {
+         fShapeX = {n, Dim{b}, Dim{b}, depth, h, w};
+         fAttrPerm = {0, 3, 4, 1, 5, 2};
+      }
+      return {n, depth, timesBlock(h), timesBlock(w)};
+   }
+
+   // DepthToSpace: a parametric number of channels can only be checked at run time
+   std::string GenerateChannelCheck() const {
+      if (fChannelParam.empty()) return "";
+      const std::string b2 = std::to_string(fBlockSize * fBlockSize);
+      return "if (" + fChannelParam + " % " + b2 + " != 0)\n" +
+             "throw std::runtime_error(\"SOFIE DepthToSpace Op - number of channels of input tensor " + fNX +
+             " is not divisible by the squared blocksize " + b2 + "\");\n";
+   }
+
 
    template<class T>
-   void ProcessInitializedTensor(RModel& model) {
+   void ProcessInitializedTensor(RModel& model, const std::vector<Dim> &outputShape) {
       auto shapeX = ConvertShapeToInt(fShapeX);
       auto shapeY = ConvertShapeToInt(fShapeY);
       fIsOutputConstant = true;
@@ -62,14 +109,14 @@ public:
          }
          outputData[i] = inputData[inputIndex];
       }
-      model.AddConstantTensor<T>(fNY, shapeY, outputData.data());
+      model.AddConstantTensor<T>(fNY, ConvertShapeToInt(outputShape), outputData.data());
       if (model.Verbose()) {
-         std::cout << "Transpose: output is a constant tensor " << ConvertShapeToString(shapeY) << " : "
+         std::cout << "Transpose: output is a constant tensor " << ConvertDimShapeToString(outputShape) << " : "
                    << ConvertValuesToString(outputData) << std::endl;
       }
    }
 
-   bool SupportsStridedInput() const override { return true; }
+   bool SupportsStridedInput() const override { return fBlockSize == 0; }
 
    void Initialize(RModel& model) override {
       if (model.CheckIfTensorAlreadyExist(fNX) == false){
@@ -78,6 +125,9 @@ public:
       }
       fShapeX = model.GetDimTensorShape(fNX);
       fHasStridedInput = model.IsStridedInputTensor(fNX) && !fShapeX.empty();
+      std::vector<Dim> outputShape;
+      if (fBlockSize > 0)
+         outputShape = InitializeDepthToSpace();
       if (fAttrPerm.empty()){
          fAttrPerm.reserve(fShapeX.size());
          for (int i = fShapeX.size() - 1; i >= 0; i--){
@@ -92,32 +142,34 @@ public:
       for (size_t i = 0; i < fAttrPerm.size(); i++){
          fShapeY[i] = fShapeX[fAttrPerm[i]];
       }
+      if (fBlockSize == 0)
+         outputShape = fShapeY;
 
       if (model.IsInitializedTensor(fNX) ) {
          auto type = model.GetTensorType(fNX);
          switch(type) {
             case ETensorType::FLOAT:
-               ProcessInitializedTensor<float>(model);
+               ProcessInitializedTensor<float>(model, outputShape);
                break;
             case ETensorType::INT64:
-               ProcessInitializedTensor<int64_t>(model);
+               ProcessInitializedTensor<int64_t>(model, outputShape);
                break;
             case ETensorType::BOOL:
-               ProcessInitializedTensor<uint8_t>(model);
+               ProcessInitializedTensor<uint8_t>(model, outputShape);
                break;
             case ETensorType::UINT8:
-               ProcessInitializedTensor<uint8_t>(model);
+               ProcessInitializedTensor<uint8_t>(model, outputShape);
                break;
             default:
                std::cout << "Transpose - no support for initialized tensor of type " << ConvertTypeToString(type) << std::endl;
          }
          return;
       }
-      model.AddIntermediateTensor(fNY, model.GetTensorType(fNX), fShapeY);
+      model.AddIntermediateTensor(fNY, model.GetTensorType(fNX), outputShape);
       fDynamicOutput = model.IsDynamicTensor(fNY);
       fType = model.GetTensorType(fNX);
       if (model.Verbose()) {
-         std::cout << "Transpose ---> " << fNY << " " <<  ConvertDimShapeToString(fShapeY) << std::endl;
+         std::cout << "Transpose ---> " << fNY << " " <<  ConvertDimShapeToString(outputShape) << std::endl;
       }
    }
 
@@ -142,6 +194,7 @@ public:
                   << " --> " << ConvertDimShapeToString(fShapeY) << std::endl;
 
 
+      out << GenerateChannelCheck();
       out << "{\n";
       if (fHasStridedInput) {
          // input strides given to the Session
@@ -287,6 +340,7 @@ public:
 
       std::stringstream out;
       out << "\n//------ TRANSPOSE_GPU_ALPAKA\n";
+      out << GenerateChannelCheck();
 
       if (fDynamicOutput && !IsOutputPooled(fNY)) {
          out << outputBuffer << " = alpaka::allocBuf<"
@@ -314,7 +368,7 @@ public:
 
    EFusionMappingType GetFusionMappingType() const override
    {
-      if (fIsOutputConstant || fHasStridedInput || fAttrPerm.empty())
+      if (fIsOutputConstant || fHasStridedInput || fAttrPerm.empty() || fBlockSize > 0)
          return EFusionMappingType::Unsupported;
 
       return EFusionMappingType::Shuffle;
