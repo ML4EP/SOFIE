@@ -38,7 +38,7 @@ ParserFuncSignature ParsePool = [](RModelParser_ONNX &parser, const onnx::NodePr
          attr.count_include_pad = nodeproto.attribute(i).i();
       } else if (attribute_name == "storage_order" && op_mode == MaxPool) {
          attr.storage_order = nodeproto.attribute(i).i();
-      } else if (attribute_name == "dilations" && op_mode == MaxPool) {
+      } else if (attribute_name == "dilations") {
          attr.dilations =
             std::vector<size_t>({nodeproto.attribute(i).ints().begin(), nodeproto.attribute(i).ints().end()});
       } else if (attribute_name == "kernel_shape") {
