@@ -30,6 +30,7 @@
 #include "SOFIE/operators/ROperator_ScatterND.hxx"
 #include "SOFIE/operators/ROperator_Swish.hxx"
 #include "SOFIE/operators/ROperator_Erf.hxx"
+#include "SOFIE/operators/ROperator_Resize.hxx"
 #include "SOFIE/operators/ROperator_Elu.hxx"
 #include "SOFIE/operators/ROperator_Comparison.hxx"
 #include "SOFIE/operators/ROperator_EyeLike.hxx"

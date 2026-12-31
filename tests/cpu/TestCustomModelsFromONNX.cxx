@@ -1393,6 +1393,60 @@ TEST(ONNX, Tile5D)
 
    expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
 }
+TEST(ONNX, ResizeNearest2d)
+{
+   SofieReference ref = readReference("ResizeNearest2d");
+
+   ASSERT_RUN(std::vector<float>, ResizeNearest2d, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ResizeNearest2d_Sizes)
+{
+   SofieReference ref = readReference("ResizeNearest2d_Sizes");
+
+   ASSERT_RUN(std::vector<float>, ResizeNearest2d_Sizes, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ResizeLinear1d)
+{
+   SofieReference ref = readReference("ResizeLinear1d");
+
+   ASSERT_RUN(std::vector<float>, ResizeLinear1d, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ResizeLinear2d)
+{
+   SofieReference ref = readReference("ResizeLinear2d");
+
+   ASSERT_RUN(std::vector<float>, ResizeLinear2d, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ResizeLinear2d_AlignCorners)
+{
+   SofieReference ref = readReference("ResizeLinear2d_AlignCorners");
+
+   ASSERT_RUN(std::vector<float>, ResizeLinear2d_AlignCorners, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, ResizeLinear3d_Axes)
+{
+   SofieReference ref = readReference("ResizeLinear3d_Axes");
+
+   ASSERT_RUN(std::vector<float>, ResizeLinear3d_Axes, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, Pad) {
    std::vector<float> input = {1,2,3,4};
    std::vector<float> correct = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 3,

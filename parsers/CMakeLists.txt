@@ -67,6 +67,7 @@ set(sources_cxx
     src/ParseNonZero.cxx
     src/ParseNot.cxx
     src/ParsePad.cxx
+    src/ParseResize.cxx
     src/ParsePool.cxx
     src/ParseRMSNorm.cxx
     src/ParseRNN.cxx
