@@ -20,7 +20,7 @@ struct RAttributes_Pool {
    int ceil_mode = 0;
    int count_include_pad = 0;     // not for MaxPool
    int storage_order = 0;         // not for AveragePool
-   std::vector<size_t> dilations; // not for AveragePool
+   std::vector<size_t> dilations;
    std::vector<size_t> kernel_shape;
    std::vector<size_t> pads;
    std::vector<size_t> strides;
@@ -119,11 +119,8 @@ public:
       if (fAttrDilations.empty()) {
          fAttrDilations = {1, 1, 1};
       }
-      fAttrDilations.resize(3);
-      if (fDim < 3) {
-         fAttrDilations.resize(3, 1);
-      }
-           // Shape of the kernel
+      fAttrDilations.resize(3, 1);
+      // Extent of the dilated kernel. The pooling loops step through it by the dilation.
       fAttrKernelShape = {k1 + (fAttrDilations[0] - 1) * (k1 - 1),
                           k2 + (fAttrDilations[1] - 1) * (k2 - 1),
                           k3 + (fAttrDilations[2] - 1) * (k3 - 1)};
@@ -246,6 +243,15 @@ public:
 
    }
 
+   // number of elements the kernel reads along a dimension (fAttrKernelShape is the dilated extent)
+   size_t KernelElements(size_t dim) const { return (fAttrKernelShape[dim] - 1) / fAttrDilations[dim] + 1; }
+
+   // increment of a pooling loop variable: "l++" or, with dilation, "l += 2"
+   std::string DilationStep(const std::string &var, size_t dim) const
+   {
+      return fAttrDilations[dim] == 1 ? var + "++" : var + " += " + std::to_string(fAttrDilations[dim]);
+   }
+
    std::string GenerateInitCode() override {
       std::stringstream out;
       return out.str();
@@ -325,8 +331,20 @@ public:
          doPadding |= (e > 0);
 
       bool dynamicDivisor = doPadding || fAttrCeilMode;
-      auto windowExtent = [this](const std::string &var, const std::string &kern, size_t size, size_t padEnd) {
-         std::string hi = std::to_string(fAttrCountIncludePad ? size + padEnd : size);
+      // number of kernel elements that count for the average along dimension dim
+      auto windowExtent = [this](const std::string &var, const std::string &kern, size_t dim) {
+         const size_t size = fShapeX[dim + 2];
+         std::string hi = std::to_string(fAttrCountIncludePad ? size + fAttrPads[fDim + dim] : size);
+         if (fAttrDilations[dim] > 1) {
+            // elements before hi, minus the ones in the padding before the input
+            const std::string d = std::to_string(fAttrDilations[dim]);
+            const std::string n = std::to_string(KernelElements(dim));
+            const std::string round = " + " + std::to_string(fAttrDilations[dim] - 1) + ") / " + d;
+            std::string count = "(" + var + " + " + kern + " <= " + hi + " ? " + n + " : (" + hi + " - " + var + round + ")";
+            if (!fAttrCountIncludePad)
+               count += " - (" + var + " < 0 ? (-" + var + round + " : 0)";
+            return "(" + count + ")";
+         }
          std::string lo = fAttrCountIncludePad ? var : "(" + var + " > 0 ? " + var + " : 0)";
          return "((" + var + " + " + kern + " < " + hi + " ? " + var + " + " + kern + " : " + hi + ")"
                 " - " + lo + ")";
@@ -346,12 +364,12 @@ public:
             out << "float value = 0;\n";
             if (dynamicDivisor)
                out << "const int nsum = "
-                   << windowExtent("i", "kh", fShapeX[2], fAttrPads[fDim]) << ";\n";
+                   << windowExtent("i", "kh", 0) << ";\n";
             else
-               out << "constexpr int nsum = kh;\n";
+               out << "constexpr int nsum = " << KernelElements(0) << ";\n";
          }
          // loop on rows of filtered region
-         out << "for (int l = i;  l < i + kh; l++) {\n";
+         out << "for (int l = i;  l < i + kh; " << DilationStep("l", 0) << ") {\n";
          out << "if (l < 0 || l >= hsize) continue;\n";
          out << "int index = inputOffset + l;\n";
          if (fPoolMode == MaxPool) {
@@ -387,16 +405,16 @@ public:
             out << "float value = 0;\n";
             if (dynamicDivisor)
                out << "const int nsum = "
-                   << windowExtent("i", "kh", fShapeX[2], fAttrPads[fDim]) << " * "
-                   << windowExtent("j", "kw", fShapeX[3], fAttrPads[fDim + 1]) << ";\n";
+                   << windowExtent("i", "kh", 0) << " * "
+                   << windowExtent("j", "kw", 1) << ";\n";
             else
-               out << "constexpr int nsum = kw*kh;\n";
+               out << "constexpr int nsum = " << KernelElements(0) * KernelElements(1) << ";\n";
          }
          // loop on rows of filtered region
-         out << "for (int l = i;  l < i + kh; l++) {\n";
+         out << "for (int l = i;  l < i + kh; " << DilationStep("l", 0) << ") {\n";
          out << "if (l < 0 || l >= hsize) continue;\n";
          // loop on columns of filtered region
-         out << "for (int m = j; m < j + kw; m++) {\n";
+         out << "for (int m = j; m < j + kw; " << DilationStep("m", 1) << ") {\n";
          out << "if (m < 0 || m >= wsize) continue;\n";
          out << "int index = inputOffset + l*wsize + m;\n";
          if (fPoolMode == MaxPool) {
@@ -433,20 +451,20 @@ public:
             out << "float value = 0;\n";
             if (dynamicDivisor)
                out << "const int nsum = "
-                   << windowExtent("i", "kh", fShapeX[2], fAttrPads[fDim]) << " * "
-                   << windowExtent("j", "kw", fShapeX[3], fAttrPads[fDim + 1]) << " * "
-                   << windowExtent("k", "kd", fShapeX[4], fAttrPads[fDim + 2]) << ";\n";
+                   << windowExtent("i", "kh", 0) << " * "
+                   << windowExtent("j", "kw", 1) << " * "
+                   << windowExtent("k", "kd", 2) << ";\n";
             else
-               out << "constexpr int nsum = kw*kh*kd;\n";
+               out << "constexpr int nsum = " << KernelElements(0) * KernelElements(1) * KernelElements(2) << ";\n";
          }
          // loop on rows of filtered region
-         out << "for (int l = i;  l < i + kh; l++) {\n";
+         out << "for (int l = i;  l < i + kh; " << DilationStep("l", 0) << ") {\n";
          out << "if (l < 0 || l >= hsize) continue;\n";
          // loop on columns of filtered region
-         out << "for (int m = j; m < j + kw; m++) {\n";
+         out << "for (int m = j; m < j + kw; " << DilationStep("m", 1) << ") {\n";
          out << "if (m < 0 || m >= wsize) continue;\n";
          // loop on layers of filtered region
-         out << "for (int p = k; p < k + kd; p++) {\n";
+         out << "for (int p = k; p < k + kd; " << DilationStep("p", 2) << ") {\n";
          out << "if (p < 0 || p >= dsize) continue;\n";
          out << "int index = inputOffset + l*dwsize + m*dsize + p;\n";
 
@@ -564,11 +582,11 @@ public:
          op << "int i  = oh * sh - pad_top;\n";
          op << "std::size_t base = static_cast<std::size_t>(nc) * H;\n\n";
          op << emitInit();
-         op << "for (int l = i; l < i + kh; ++l) {\n";
+         op << "for (int l = i; l < i + kh; " << DilationStep("l", 0) << ") {\n";
          op << "if (l < 0 || l >= H) continue;\n";
          op << emitAccum("base + l");
          op << "}\n";
-         op << emitFinal("kh");
+         op << emitFinal(std::to_string(KernelElements(0)));
          op << "Y[idx] = value;\n";
          op << "}\n";
       }
@@ -595,14 +613,14 @@ public:
          op << "int j  = ow * sw - pad_left;\n";
          op << "std::size_t base = static_cast<std::size_t>(nc) * (H * W);\n\n";
          op << emitInit();
-         op << "for (int l = i; l < i + kh; ++l) {\n";
+         op << "for (int l = i; l < i + kh; " << DilationStep("l", 0) << ") {\n";
          op << "if (l < 0 || l >= H) continue;\n";
-         op << "for (int m = j; m < j + kw; ++m) {\n";
+         op << "for (int m = j; m < j + kw; " << DilationStep("m", 1) << ") {\n";
          op << "if (m < 0 || m >= W) continue;\n";
          op << emitAccum("base + l * W + m");
          op << "}\n";
          op << "}\n";
-         op << emitFinal("kh * kw");
+         op << emitFinal(std::to_string(KernelElements(0) * KernelElements(1)));
          op << "Y[idx] = value;\n";
          op << "}\n";
       }
@@ -636,17 +654,17 @@ public:
          op << "int k  = od * sd - pad_front;\n";
          op << "std::size_t base = static_cast<std::size_t>(nc) * (H * W * D);\n\n";
          op << emitInit();
-         op << "for (int l = i; l < i + kh; ++l) {\n";
+         op << "for (int l = i; l < i + kh; " << DilationStep("l", 0) << ") {\n";
          op << "if (l < 0 || l >= H) continue;\n";
-         op << "for (int m = j; m < j + kw; ++m) {\n";
+         op << "for (int m = j; m < j + kw; " << DilationStep("m", 1) << ") {\n";
          op << "if (m < 0 || m >= W) continue;\n";
-         op << "for (int p = k; p < k + kd; ++p) {\n";
+         op << "for (int p = k; p < k + kd; " << DilationStep("p", 2) << ") {\n";
          op << "if (p < 0 || p >= D) continue;\n";
          op << emitAccum("base + l * (W * D) + m * D + p");
          op << "}\n";
          op << "}\n";
          op << "}\n";
-         op << emitFinal("kh * kw * kd");
+         op << emitFinal(std::to_string(KernelElements(0) * KernelElements(1) * KernelElements(2)));
          op << "Y[idx] = value;\n";
          op << "}\n";
       }

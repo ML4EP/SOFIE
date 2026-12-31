@@ -402,6 +402,60 @@ TEST(ONNX, MaxPool3d)
    expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
 }
 
+TEST(ONNX, MaxPool1d_Dilations)
+{
+   SofieReference ref = readReference("MaxPool1d_Dilations");
+
+   ASSERT_RUN(std::vector<float>, MaxPool1d_Dilations, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, MaxPool2d_Dilations_Pads)
+{
+   SofieReference ref = readReference("MaxPool2d_Dilations_Pads");
+
+   ASSERT_RUN(std::vector<float>, MaxPool2d_Dilations_Pads, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, MaxPool3d_Dilations)
+{
+   SofieReference ref = readReference("MaxPool3d_Dilations");
+
+   ASSERT_RUN(std::vector<float>, MaxPool3d_Dilations, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, AveragePool1d_Dilations)
+{
+   SofieReference ref = readReference("AveragePool1d_Dilations");
+
+   ASSERT_RUN(std::vector<float>, AveragePool1d_Dilations, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, AveragePool2d_Dilations_Pads)
+{
+   SofieReference ref = readReference("AveragePool2d_Dilations_Pads");
+
+   ASSERT_RUN(std::vector<float>, AveragePool2d_Dilations_Pads, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
+TEST(ONNX, AveragePool2d_Dilations_Pads_CountIncludePad)
+{
+   SofieReference ref = readReference("AveragePool2d_Dilations_Pads_CountIncludePad");
+
+   ASSERT_RUN(std::vector<float>, AveragePool2d_Dilations_Pads_CountIncludePad, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, AveragePool1d_CeilMode)
 {
    SofieReference ref = readReference("AveragePool1d_CeilMode");

@@ -378,6 +378,148 @@ def make_AveragePool3d_CeilMode():
     return _model(graph, opset=11, ir_version=6)
 
 
+def make_MaxPool1d_Dilations():
+    nodes = [
+        helper.make_node(
+            'MaxPool',
+            ['X'],
+            ['Y'],
+            dilations=[2],
+            kernel_shape=[2],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'MaxPool1d_Dilations',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3]),
+        ],
+    )
+    return _model(graph, opset=11, ir_version=6)
+
+
+def make_MaxPool2d_Dilations_Pads():
+    nodes = [
+        helper.make_node(
+            'MaxPool',
+            ['X'],
+            ['Y'],
+            dilations=[2, 2],
+            kernel_shape=[3, 2],
+            pads=[1, 1, 1, 1],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'MaxPool2d_Dilations_Pads',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5, 5]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3, 5]),
+        ],
+    )
+    return _model(graph, opset=11, ir_version=6)
+
+
+def make_MaxPool3d_Dilations():
+    nodes = [
+        helper.make_node(
+            'MaxPool',
+            ['X'],
+            ['Y'],
+            dilations=[2, 1, 3],
+            kernel_shape=[2, 2, 2],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'MaxPool3d_Dilations',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 4, 4, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 2, 3, 1]),
+        ],
+    )
+    return _model(graph, opset=11, ir_version=6)
+
+
+def make_AveragePool1d_Dilations():
+    nodes = [
+        helper.make_node(
+            'AveragePool',
+            ['X'],
+            ['Y'],
+            dilations=[2],
+            kernel_shape=[2],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'AveragePool1d_Dilations',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3]),
+        ],
+    )
+    return _model(graph, opset=19, ir_version=9)
+
+
+def make_AveragePool2d_Dilations_Pads():
+    nodes = [
+        helper.make_node(
+            'AveragePool',
+            ['X'],
+            ['Y'],
+            dilations=[2, 2],
+            kernel_shape=[3, 2],
+            pads=[1, 1, 1, 1],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'AveragePool2d_Dilations_Pads',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5, 5]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3, 5]),
+        ],
+    )
+    return _model(graph, opset=19, ir_version=9)
+
+
+def make_AveragePool2d_Dilations_Pads_CountIncludePad():
+    nodes = [
+        helper.make_node(
+            'AveragePool',
+            ['X'],
+            ['Y'],
+            count_include_pad=1,
+            dilations=[2, 2],
+            kernel_shape=[3, 2],
+            pads=[1, 1, 1, 1],
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'AveragePool2d_Dilations_Pads_CountIncludePad',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5, 5]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3, 5]),
+        ],
+    )
+    return _model(graph, opset=19, ir_version=9)
+
+
 def make_AvgPool():
     nodes = [
         helper.make_node(
@@ -5898,6 +6040,12 @@ MODELS = {
     "AveragePool2d_CeilMode_CountIncludePad": make_AveragePool2d_CeilMode_CountIncludePad,
     "AveragePool2d_Pads_CountIncludePad": make_AveragePool2d_Pads_CountIncludePad,
     "AveragePool3d_CeilMode": make_AveragePool3d_CeilMode,
+    "MaxPool1d_Dilations": make_MaxPool1d_Dilations,
+    "MaxPool2d_Dilations_Pads": make_MaxPool2d_Dilations_Pads,
+    "MaxPool3d_Dilations": make_MaxPool3d_Dilations,
+    "AveragePool1d_Dilations": make_AveragePool1d_Dilations,
+    "AveragePool2d_Dilations_Pads": make_AveragePool2d_Dilations_Pads,
+    "AveragePool2d_Dilations_Pads_CountIncludePad": make_AveragePool2d_Dilations_Pads_CountIncludePad,
     "AvgPool": make_AvgPool,
     "Cast": make_Cast,
     "Clip": make_Clip,
@@ -6586,6 +6734,12 @@ TEST_INPUTS = {
     "AveragePool2d_CeilMode_CountIncludePad": [f32(np.arange(1, 26), (1, 1, 5, 5))],
     "AveragePool2d_Pads_CountIncludePad": [f32(np.arange(1, 26), (1, 1, 5, 5))],
     "AveragePool3d_CeilMode": [f32(np.arange(1, 81), (1, 1, 5, 4, 4))],
+    "MaxPool1d_Dilations": [f32([1, 9, 2, 3, 0], (1, 1, 5))],
+    "MaxPool2d_Dilations_Pads": [f32(np.arange(25) * 7 % 25, (1, 1, 5, 5))],
+    "MaxPool3d_Dilations": [f32(np.arange(64) * 27 % 64, (1, 1, 4, 4, 4))],
+    "AveragePool1d_Dilations": [f32([1, 9, 2, 3, 0], (1, 1, 5))],
+    "AveragePool2d_Dilations_Pads": [f32(np.arange(25) * 7 % 25, (1, 1, 5, 5))],
+    "AveragePool2d_Dilations_Pads_CountIncludePad": [f32(np.arange(25) * 7 % 25, (1, 1, 5, 5))],
     "AvgPool": [
         f32(
             [
