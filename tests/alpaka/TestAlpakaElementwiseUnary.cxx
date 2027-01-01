@@ -15,6 +15,8 @@
 #include "models/onnx/references/Log.ref.hxx"
 #include "models/onnx/references/Neg.ref.hxx"
 #include "Softplus_FromONNX_GPU_ALPAKA.hxx"
+#include "Mish_FromONNX_GPU_ALPAKA.hxx"
+#include "models/onnx/references/Mish.ref.hxx"
 #include "Elu_FromONNX_GPU_ALPAKA.hxx"
 #include "models/onnx/references/Elu.ref.hxx"
 #include "SeluNonDefaultCoeffs_FromONNX_GPU_ALPAKA.hxx"
@@ -487,3 +489,37 @@ TEST_F(SofieAlpakaTest, GeluTanh)
     }
 }
 
+
+TEST_F(SofieAlpakaTest, Mish)
+{
+    constexpr float TOLERANCE = DEFAULT_TOLERANCE;
+
+    std::vector<float> input({-5.0f, -0.2f, 0.0f, 1.0f, 50.0f, 100.0f});
+
+    auto input_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{input.size()}));
+    float* input_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(input_h));
+    for (Idx i = 0; i < input.size(); ++i) input_ptr[i] = input[i];
+
+    auto input_d = alpaka::allocBuf<float, Idx>(device, Ext1D::all(Idx{input.size()}));
+    alpaka::memcpy(queue, input_d, input_h);
+    alpaka::wait(queue);
+
+    constexpr size_t nOut = sizeof(Mish_ExpectedOutput::outputs) / sizeof(float);
+    auto result_h = alpaka::allocBuf<float, Idx>(host, Ext1D::all(Idx{nOut}));
+
+    {
+        SOFIE_Mish::Session<TestTag> session;
+        auto result = session.infer(input_d);
+        alpaka::wait(queue);
+        alpaka::memcpy(queue, result_h, result);
+        alpaka::wait(queue);
+    }
+
+    float* res_ptr = reinterpret_cast<float*>(alpaka::getPtrNative(result_h));
+    float* correct = Mish_ExpectedOutput::outputs;
+    for (size_t i = 0; i < nOut; ++i) {
+        EXPECT_FALSE(std::isinf(res_ptr[i])) << "Inf at i=" << i;
+        EXPECT_FALSE(std::isnan(res_ptr[i])) << "NaN at i=" << i;
+        EXPECT_LE(std::abs(res_ptr[i] - correct[i]), TOLERANCE) << "i=" << i;
+    }
+}
