@@ -8,7 +8,7 @@
 
 namespace SOFIE {
 
-enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kAsinh, kAcosh, kAtanh };
+enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kMish, kAsinh, kAcosh, kAtanh };
 
 template <typename T, EBasicUnaryOperator Op>
 struct UnaryOpTraits {
@@ -84,6 +84,15 @@ struct UnaryOpTraits<T, EBasicUnaryOperator::kFloor> {
 };
 
 template <typename T>
+struct UnaryOpTraits<T, EBasicUnaryOperator::kMish> {
+   static std::string Name() { return "Mish"; }
+   static std::string Op(const std::string &X)
+   {
+      return "(" + X + " * std::tanh(" + UnaryOpTraits<T, EBasicUnaryOperator::kSoftplus>::Op(X) + "))";
+   }
+};
+
+template <typename T>
 struct UnaryOpTraits<T, EBasicUnaryOperator::kAsinh> {
    static std::string Name() { return "Asinh"; }
    static std::string Op(const std::string &X) { return "std::asinh(" + X + ")"; }
@@ -150,6 +159,9 @@ public:
                break;
             case EBasicUnaryOperator::kFloor:
                fKind = OperatorKind::UNARY_FLOOR;
+               break;
+            case EBasicUnaryOperator::kMish:
+               fKind = OperatorKind::UNARY_MISH;
                break;
          }
          fInputTensorNames =  { fNX };

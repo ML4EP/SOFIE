@@ -1584,6 +1584,18 @@ TEST(ONNX, Softplus)
       }
    }
 }
+TEST(ONNX, Mish)
+{
+   SofieReference ref = readReference("Mish");
+
+   ASSERT_RUN(std::vector<float>, Mish, ref.f32("input0"));
+
+   for (size_t i = 0; i < output.size(); ++i) {
+      EXPECT_FALSE(std::isinf(output[i])) << "Inf at output index " << i;
+      EXPECT_FALSE(std::isnan(output[i])) << "NaN at output index " << i;
+   }
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
 TEST(ONNX, Einsum_matmul)
 {
    std::vector<float> input1{1, 2, 3, 4};

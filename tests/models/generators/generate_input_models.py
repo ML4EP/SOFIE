@@ -5095,6 +5095,23 @@ def make_LogSoftmaxLargeRangeAxis0():
     return _model(graph, opset=17, ir_version=8)
 
 
+def make_Mish():
+    nodes = [
+        helper.make_node("Mish", ["input"], ["output"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "Mish",
+        inputs=[
+            _vi("input", FLOAT, [2, 3]),
+        ],
+        outputs=[
+            _vi("output", FLOAT, [2, 3]),
+        ],
+    )
+    return _model(graph, opset=18, ir_version=8, producer_name="onnx-example")
+
+
 def make_Softplus():
     nodes = [
         helper.make_node('Softplus', ['input'], ['output']),
@@ -6072,6 +6089,7 @@ MODELS = {
     "Softmax4d": make_Softmax4d,
     "LogSoftmaxLargeRange": make_LogSoftmaxLargeRange,
     "LogSoftmaxLargeRangeAxis0": make_LogSoftmaxLargeRangeAxis0,
+    "Mish": make_Mish,
     "Softplus": make_Softplus,
     "Split_0": make_Split_0,
     "Split_1": make_Split_1,
@@ -7292,6 +7310,7 @@ TEST_INPUTS = {
     "ReduceMean": [f32([5.0, 2.0, 3.0, 5.0, 5.0, 4.0], (1, 2, 3))],
     "ReduceProd": [f32([5.0, 2.0, 3.0, 5.0, 5.0, 4.0], (1, 2, 3))],
     "ReshapeAlias": [rand_f32(42, (2, 3))],
+    "Mish": [f32([-5.0, -0.2, 0.0, 1.0, 50.0, 100.0], (2, 3))],
     "ReshapeAliasGraphOutput": [rand_f32(43, (2, 3))],
     "Shape": [f32([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], (1, 2, 3))],
     "Slice": [rand_f32(1, (20, 10, 5))],
