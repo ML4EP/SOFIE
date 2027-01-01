@@ -1011,6 +1011,7 @@ void RModel::GenerateSessionCode_GPU_ALPAKA() {
       SOFIE::OperatorKind::UNARY_SOFTPLUS,
       SOFIE::OperatorKind::UNARY_ATAN,
       SOFIE::OperatorKind::UNARY_FLOOR,
+      SOFIE::OperatorKind::UNARY_SOFTSIGN,
       SOFIE::OperatorKind::NOT,
       SOFIE::OperatorKind::SELU,
       SOFIE::OperatorKind::GEMM

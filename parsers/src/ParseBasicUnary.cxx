@@ -53,6 +53,7 @@ void RegisterBasicUnaryParsers(RModelParser_ONNX &parser)
    parser.RegisterOperator("Acosh", ParseBasicUnary<EBasicUnaryOperator::kAcosh>);
    parser.RegisterOperator("Atanh", ParseBasicUnary<EBasicUnaryOperator::kAtanh>);
    parser.RegisterOperator("Floor", ParseBasicUnary<EBasicUnaryOperator::kFloor>);
+   parser.RegisterOperator("Softsign", ParseBasicUnary<EBasicUnaryOperator::kSoftsign>);
 }
 
 } // namespace SOFIE

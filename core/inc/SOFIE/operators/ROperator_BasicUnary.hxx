@@ -8,7 +8,7 @@
 
 namespace SOFIE {
 
-enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kAsinh, kAcosh, kAtanh };
+enum class EBasicUnaryOperator { kReciprocal, kSqrt , kNeg, kExp, kLog, kSin, kCos, kAbs, kSoftplus, kAtan, kFloor, kSoftsign, kAsinh, kAcosh, kAtanh };
 
 template <typename T, EBasicUnaryOperator Op>
 struct UnaryOpTraits {
@@ -84,6 +84,12 @@ struct UnaryOpTraits<T, EBasicUnaryOperator::kFloor> {
 };
 
 template <typename T>
+struct UnaryOpTraits<T, EBasicUnaryOperator::kSoftsign> {
+   static std::string Name() { return "Softsign"; }
+   static std::string Op(const std::string &X) { return "(" + X + " / (1 + std::abs(" + X + ")))"; }
+};
+
+template <typename T>
 struct UnaryOpTraits<T, EBasicUnaryOperator::kAsinh> {
    static std::string Name() { return "Asinh"; }
    static std::string Op(const std::string &X) { return "std::asinh(" + X + ")"; }
@@ -150,6 +156,9 @@ public:
                break;
             case EBasicUnaryOperator::kFloor:
                fKind = OperatorKind::UNARY_FLOOR;
+               break;
+            case EBasicUnaryOperator::kSoftsign:
+               fKind = OperatorKind::UNARY_SOFTSIGN;
                break;
          }
          fInputTensorNames =  { fNX };

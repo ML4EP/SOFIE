@@ -5095,6 +5095,23 @@ def make_LogSoftmaxLargeRangeAxis0():
     return _model(graph, opset=17, ir_version=8)
 
 
+def make_Softsign():
+    nodes = [
+        helper.make_node("Softsign", ["input"], ["output"]),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "Softsign",
+        inputs=[
+            _vi("input", FLOAT, [2, 5]),
+        ],
+        outputs=[
+            _vi("output", FLOAT, [2, 5]),
+        ],
+    )
+    return _model(graph, opset=21, ir_version=10, producer_name="onnx-example")
+
+
 def make_Softplus():
     nodes = [
         helper.make_node('Softplus', ['input'], ['output']),
@@ -6073,6 +6090,7 @@ MODELS = {
     "LogSoftmaxLargeRange": make_LogSoftmaxLargeRange,
     "LogSoftmaxLargeRangeAxis0": make_LogSoftmaxLargeRangeAxis0,
     "Softplus": make_Softplus,
+    "Softsign": make_Softsign,
     "Split_0": make_Split_0,
     "Split_1": make_Split_1,
     "Split_2": make_Split_2,
@@ -7293,6 +7311,7 @@ TEST_INPUTS = {
     "ReduceProd": [f32([5.0, 2.0, 3.0, 5.0, 5.0, 4.0], (1, 2, 3))],
     "ReshapeAlias": [rand_f32(42, (2, 3))],
     "ReshapeAliasGraphOutput": [rand_f32(43, (2, 3))],
+    "Softsign": [f32([-10.0, -2.5, -1.0, -0.2, 0.0, 0.2, 1.0, 2.5, 10.0, 50.0], (2, 5))],
     "Shape": [f32([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], (1, 2, 3))],
     "Slice": [rand_f32(1, (20, 10, 5))],
     "SliceIdentityAlias": [rand_f32(44, (2, 3))],
