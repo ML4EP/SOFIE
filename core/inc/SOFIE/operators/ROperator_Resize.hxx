@@ -148,12 +148,16 @@ public:
       if (!fNScales.empty()) {
          if (!model.IsInitializedTensor(fNScales))
             throw std::runtime_error("SOFIE Resize Op supports only constant scales");
+         if (model.GetTensorType(fNScales) != ETensorType::FLOAT)
+            throw std::runtime_error("SOFIE Resize Op: the scales must be a tensor of type float");
          scales = model.GetTensorData<float>(fNScales);
          model.SetNotWritableInitializedTensor(fNScales);
       }
       if (!fNSizes.empty()) {
          if (!model.IsInitializedTensor(fNSizes))
             throw std::runtime_error("SOFIE Resize Op supports only constant sizes");
+         if (model.GetTensorType(fNSizes) != ETensorType::INT64)
+            throw std::runtime_error("SOFIE Resize Op: the sizes must be a tensor of type int64");
          sizes = model.GetTensorData<int64_t>(fNSizes);
          model.SetNotWritableInitializedTensor(fNSizes);
       }
