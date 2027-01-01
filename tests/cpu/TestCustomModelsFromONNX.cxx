@@ -1584,6 +1584,14 @@ TEST(ONNX, Softplus)
       }
    }
 }
+TEST(ONNX, Softsign)
+{
+   SofieReference ref = readReference("Softsign");
+
+   ASSERT_RUN(std::vector<float>, Softsign, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
 TEST(ONNX, Einsum_matmul)
 {
    std::vector<float> input1{1, 2, 3, 4};
