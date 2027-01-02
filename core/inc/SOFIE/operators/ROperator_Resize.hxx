@@ -68,9 +68,12 @@ private:
          return std::floor(x);
       if (mode == "ceil")
          return std::ceil(x);
-      if (mode == "round_prefer_ceil")
-         return std::round(x);
-      return std::ceil(x - 0.5f); // round_prefer_floor
+      // A halfway position can be slightly off after the division (3.4999998 instead of 3.5), so use the same
+      // tolerance as ONNX Runtime
+      const float low = std::floor(x);
+      if (std::abs(x - low - 0.5f) < 1e-6f)
+         return mode == "round_prefer_ceil" ? low + 1.f : low;
+      return std::round(x);
    }
 
    AxisMap MakeAxisMap(size_t axis, size_t sizeIn, size_t sizeOut, float scale) const

@@ -1429,6 +1429,15 @@ TEST(ONNX, ResizeNearestPreferCeil)
    expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
 }
 
+TEST(ONNX, ResizeNearestPreferCeil_Tie)
+{
+   SofieReference ref = readReference("ResizeNearestPreferCeil_Tie");
+
+   ASSERT_RUN(std::vector<float>, ResizeNearestPreferCeil_Tie, ref.f32("input0"));
+
+   expectNear(output, ref.f32("output0"), DEFAULT_TOLERANCE);
+}
+
 TEST(ONNX, ResizeLinear1d)
 {
    SofieReference ref = readReference("ResizeLinear1d");
