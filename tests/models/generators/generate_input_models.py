@@ -3859,6 +3859,244 @@ def make_NotIsNaN():
     return _model(graph, opset=25, ir_version=13, producer_name='onnx-example')
 
 
+def make_ResizeNearest2d():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', 'scales'],
+            ['Y'],
+            coordinate_transformation_mode='asymmetric',
+            mode='nearest',
+            nearest_mode='floor',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeNearest2d',
+        inputs=[
+            _vi('X', FLOAT, [1, 2, 2, 3]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 2, 4, 9]),
+        ],
+        initializer=[
+            _tensor('scales', FLOAT, [4], [1.0, 1.0, 2.0, 3.0]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeNearest2d_Sizes():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            mode='nearest',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeNearest2d_Sizes',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3, 7]),
+        ],
+        initializer=[
+            _tensor('sizes', INT64, [4], [1, 1, 3, 7]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeConstantSizes():
+    nodes = [
+        helper.make_node(
+            'Constant',
+            [],
+            ['sizes'],
+            value=_tensor('sizes_value', INT64, [2], [3, 3]),
+        ),
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            coordinate_transformation_mode='asymmetric',
+            mode='nearest',
+            nearest_mode='floor',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeConstantSizes',
+        inputs=[
+            _vi('X', FLOAT, [2, 2]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [3, 3]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeNearestPreferCeil():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            coordinate_transformation_mode='asymmetric',
+            mode='nearest',
+            nearest_mode='round_prefer_ceil',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeNearestPreferCeil',
+        inputs=[
+            _vi('X', FLOAT, [1, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 8]),
+        ],
+        initializer=[
+            _tensor('sizes', INT64, [2], [1, 8]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeNearestPreferCeil_Tie():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            coordinate_transformation_mode='asymmetric',
+            mode='nearest',
+            nearest_mode='round_prefer_ceil',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeNearestPreferCeil_Tie',
+        inputs=[
+            _vi('X', FLOAT, [1, 7]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 4]),
+        ],
+        initializer=[
+            _tensor('sizes', INT64, [2], [1, 4]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeLinear1d():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', 'scales'],
+            ['Y'],
+            mode='linear',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeLinear1d',
+        inputs=[
+            _vi('X', FLOAT, [1, 2, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 2, 10]),
+        ],
+        initializer=[
+            _tensor('scales', FLOAT, [3], [1.0, 1.0, 2.5]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeLinear2d():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', 'scales'],
+            ['Y'],
+            mode='linear',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeLinear2d',
+        inputs=[
+            _vi('X', FLOAT, [1, 2, 3, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 2, 6, 8]),
+        ],
+        initializer=[
+            _tensor('scales', FLOAT, [4], [1.0, 1.0, 2.0, 2.0]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeLinear2d_AlignCorners():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            coordinate_transformation_mode='align_corners',
+            mode='linear',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeLinear2d_AlignCorners',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 5, 4]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 3, 7]),
+        ],
+        initializer=[
+            _tensor('sizes', INT64, [4], [1, 1, 3, 7]),
+        ],
+    )
+    return _model(graph, opset=13, ir_version=8)
+
+
+def make_ResizeLinear3d_Axes():
+    nodes = [
+        helper.make_node(
+            'Resize',
+            ['X', '', '', 'sizes'],
+            ['Y'],
+            axes=[4, 2],
+            mode='linear',
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        'ResizeLinear3d_Axes',
+        inputs=[
+            _vi('X', FLOAT, [1, 1, 2, 3, 2]),
+        ],
+        outputs=[
+            _vi('Y', FLOAT, [1, 1, 4, 3, 5]),
+        ],
+        initializer=[
+            _tensor('sizes', INT64, [2], [5, 4]),
+        ],
+    )
+    return _model(graph, opset=18, ir_version=8)
+
+
 def make_Pad():
     nodes = [
         helper.make_node(
@@ -6027,6 +6265,15 @@ MODELS = {
     "NonZeroTwice": make_NonZeroTwice,
     "NotIsNaN": make_NotIsNaN,
     "Pad": make_Pad,
+    "ResizeNearest2d": make_ResizeNearest2d,
+    "ResizeNearest2d_Sizes": make_ResizeNearest2d_Sizes,
+    "ResizeConstantSizes": make_ResizeConstantSizes,
+    "ResizeNearestPreferCeil": make_ResizeNearestPreferCeil,
+    "ResizeNearestPreferCeil_Tie": make_ResizeNearestPreferCeil_Tie,
+    "ResizeLinear1d": make_ResizeLinear1d,
+    "ResizeLinear2d": make_ResizeLinear2d,
+    "ResizeLinear2d_AlignCorners": make_ResizeLinear2d_AlignCorners,
+    "ResizeLinear3d_Axes": make_ResizeLinear3d_Axes,
     "Pow": make_Pow,
     "Pow_broadcast": make_Pow_broadcast,
     "RNNBatchwise": make_RNNBatchwise,
@@ -6110,6 +6357,15 @@ def rand_f32(seed, shape):
 
 
 TEST_INPUTS = {
+    "ResizeNearest2d": [f32(np.arange(12) * 7 % 12, (1, 2, 2, 3))],
+    "ResizeNearest2d_Sizes": [f32(np.arange(20) * 7 % 20, (1, 1, 5, 4))],
+    "ResizeConstantSizes": [f32([1, 2, 3, 4], (2, 2))],
+    "ResizeNearestPreferCeil": [f32([0, 10, 20, 30], (1, 4))],
+    "ResizeNearestPreferCeil_Tie": [f32(np.arange(7), (1, 7))],
+    "ResizeLinear1d": [f32(np.arange(8) * 7 % 8, (1, 2, 4))],
+    "ResizeLinear2d": [f32(np.arange(24) * 7 % 24, (1, 2, 3, 4))],
+    "ResizeLinear2d_AlignCorners": [f32(np.arange(20) * 7 % 20, (1, 1, 5, 4))],
+    "ResizeLinear3d_Axes": [f32(np.arange(12) * 7 % 12, (1, 1, 2, 3, 2))],
     "Add": [
         f32([1.0, 2.0], (2,)),
         f32([0.0, 1.0], (2,)),

@@ -77,6 +77,7 @@ extern ParserFuncSignature ParseTile;
 extern ParserFuncSignature ParseSplit;
 extern ParserFuncSignature ParseIf;
 extern ParserFuncSignature ParsePad;
+extern ParserFuncSignature ParseResize;
 extern ParserFuncSignature ParseWhere;
 extern ParserFuncSignature ParseEinsum;
 extern ParserFuncSignature ParseScatterElements;
@@ -339,6 +340,8 @@ RModelParser_ONNX::RModelParser_ONNX() noexcept : fOperatorsMapImpl(std::make_un
    RegisterOperator("If", ParseIf);
    RegisterOperator("InstanceNormalization", ParseInstanceNormalization);
    RegisterOperator("Pad", ParsePad);
+   RegisterOperator("Resize", ParseResize);
+   RegisterOperator("Upsample", ParseResize);
    RegisterOperator("Where", ParseWhere);
    RegisterOperator("Einsum", ParseEinsum);
    RegisterOperator("ScatterElements", ParseScatterElements);

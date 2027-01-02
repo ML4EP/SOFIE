@@ -50,6 +50,7 @@ set(sources_headers
    SOFIE/operators/ROperator_Split.hxx
    SOFIE/operators/ROperator_SubGraph.hxx
    SOFIE/operators/ROperator_Pad.hxx
+   SOFIE/operators/ROperator_Resize.hxx
    SOFIE/operators/ROperator_Where.hxx
    SOFIE/operators/ROperator_Einsum.hxx
    SOFIE/operators/ROperator_ScatterElements.hxx
